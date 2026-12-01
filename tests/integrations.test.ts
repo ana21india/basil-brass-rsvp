@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { extractReplyText, findToken } from "@/lib/inbox";
+import { extractReplyText, findToken, isReplySubject, subjectEventIds } from "@/lib/inbox";
 import { replyAddress } from "@/lib/recipient";
 
 describe("finding the guest in an inbound address", () => {
@@ -41,3 +41,19 @@ describe("keeping only what the guest typed", () => {
   });
 });
 
+
+describe("subject rules for replies", () => {
+  it("recognises replies but not the app's own mail", () => {
+    expect(isReplySubject("Re: [EV-01] You're invited")).toBe(true);
+    expect(isReplySubject("RE: [EV-01] hi")).toBe(true);
+    expect(isReplySubject("  re : [EV-01] hi")).toBe(true);
+    expect(isReplySubject("[EV-01] You're invited: Dinner")).toBe(false);
+    expect(isReplySubject("ESCALATION [G004]")).toBe(false);
+    expect(isReplySubject("Fwd: [EV-01] hi")).toBe(false);
+  });
+  it("reads the event ids in a subject", () => {
+    expect(subjectEventIds("Re: [EV-01] Quick question about your RSVP")).toEqual(["EV-01"]);
+    expect(subjectEventIds("Re: [TEST-E01] hi [EV-02]")).toEqual(["TEST-E01", "EV-02"]);
+    expect(subjectEventIds("Re: lunch")).toEqual([]);
+  });
+});

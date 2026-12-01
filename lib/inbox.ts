@@ -51,7 +51,13 @@ export interface InboundMessage {
   from: string;
   to: string[];
   text: string;
+  subject?: string;
 }
+
+/** "Re: ...", "RE: ...", "Aw: ..." : a reply, as opposed to mail the app itself sent. */
+export const isReplySubject = (s: string) => /^\s*(re|aw|sv)\s*:/i.test(s);
+/** Event ids written in square brackets in a subject, e.g. "Re: [EV-01] You're invited". */
+export const subjectEventIds = (s: string): string[] => [...s.matchAll(/\[([^\]\s]+)\]/g)].map((m) => m[1]);
 
 export type InboundOutcome =
   | "processed" | "duplicate" | "ignored_sender" | "unknown_token" | "no_token" | "empty" | "rejected";
@@ -70,10 +76,41 @@ async function claim(messageId: string): Promise<boolean> {
   return taken.length > 0;
 }
 
+type GuestRef = { event_id: string; guest_id: string; email: string };
+
+/**
+ * Find the guest when the reply did NOT come to the hidden address. Gmail answers the
+ * original recipient (not the Reply-To) when you reply to mail you sent to yourself, and
+ * some mail programs ignore Reply-To. So also accept a reply whose subject is "Re: [event id] ..." and which is
+ *   (a) sent by the guest from the address on file, or
+ *   (b) sent by you to the guest's address (testing with your own mailbox).
+ * Mail the app sent itself has no "Re:" in the subject, so it is never mistaken for a reply.
+ */
+async function resolveByAddress(m: InboundMessage, ownAddress: string): Promise<GuestRef | null> {
+  const subject = m.subject ?? "";
+  if (!isReplySubject(subject)) return null;
+  const ids = subjectEventIds(subject);
+  if (!ids.length) return null;
+  const from = m.from.trim().toLowerCase();
+  let rows = await q<GuestRef>(`SELECT event_id, guest_id, email FROM guests WHERE lower(email)=$1 AND event_id = ANY($2) ORDER BY ord`, [from, ids]);
+  if (rows.length) return rows[0];
+  if (from === ownAddress.trim().toLowerCase()) {
+    for (const a of m.to) {
+      rows = await q<GuestRef>(`SELECT event_id, guest_id, email FROM guests WHERE lower(email)=$1 AND event_id = ANY($2) ORDER BY ord`, [a.trim().toLowerCase(), ids]);
+      if (rows.length) return rows[0];
+    }
+  }
+  return null;
+}
+
 /** Decide what to do with one inbound email. Pure apart from the database. */
 export async function handleInboundMessage(m: InboundMessage, ownAddress: string): Promise<{ outcome: InboundOutcome; detail?: string }> {
   const token = findToken(m.to);
-  if (!token) return { outcome: "no_token" };
+  let guest: GuestRef | null = null;
+  if (!token) {
+    guest = await resolveByAddress(m, ownAddress);
+    if (!guest) return { outcome: "no_token" };
+  }
 
   if (!(await claim(m.messageId))) return { outcome: "duplicate" };
   const done = async (outcome: InboundOutcome, detail?: string) => {
@@ -81,19 +118,22 @@ export async function handleInboundMessage(m: InboundMessage, ownAddress: string
     return { outcome, detail };
   };
 
-  const guest = (await q<{ event_id: string; guest_id: string; email: string }>(`SELECT event_id, guest_id, email FROM guests WHERE reply_token=$1`, [token]))[0];
-  if (!guest) return done("unknown_token", token);
+  if (token) {
+    guest = (await q<GuestRef>(`SELECT event_id, guest_id, email FROM guests WHERE reply_token=$1`, [token]))[0] ?? null;
+    if (!guest) return done("unknown_token", token);
+  }
+  const g = guest!;
 
   // The reply must come from the guest's own address on file (or from you, for testing).
   // Anyone else mailing the hidden address is ignored.
   const from = m.from.trim().toLowerCase();
-  if (from !== guest.email.trim().toLowerCase() && from !== ownAddress.trim().toLowerCase()) return done("ignored_sender", m.from);
+  if (from !== g.email.trim().toLowerCase() && from !== ownAddress.trim().toLowerCase()) return done("ignored_sender", m.from);
 
   const text = extractReplyText(m.text);
   if (!text) return done("empty");
   try {
-    await processReply(guest.event_id, guest.guest_id, text, { via: "email" });
-    return done("processed", `${guest.event_id}/${guest.guest_id}`);
+    await processReply(g.event_id, g.guest_id, text, { via: "email" });
+    return done("processed", `${g.event_id}/${g.guest_id}`);
   } catch (e) {
     if (e instanceof ReplyError) return done("rejected", e.message);
     // Unexpected failure: release the claim so the next poll retries this reply.
@@ -113,7 +153,7 @@ export interface PollResult {
   error?: string;
 }
 
-/** Phase 1 (quick): read the newest inbox mail and download only unhandled messages for hidden +rsvp addresses. */
+/** Phase 1 (quick): read the newest inbox mail and download only unhandled guest replies (hidden address, or "Re: [event id]" from a guest / you). */
 async function collect(user: string): Promise<{ messages: InboundMessage[]; error?: string }> {
   const out: InboundMessage[] = [];
   const client = new ImapFlow({
@@ -127,12 +167,18 @@ async function collect(user: string): Promise<{ messages: InboundMessage[]; erro
     try {
       // Gmail's own search cannot match a '+tag' inside an address, so we do not use it: look at the
       // recipients of the newest inbox messages locally and open only those sent to a hidden +rsvp address.
+      const known = new Set((await q<{ e: string }>(`SELECT DISTINCT lower(email) e FROM guests`)).map((r) => r.e));
+      const ownL = user.toLowerCase();
       const total = (client.mailbox as { exists: number }).exists;
       const matches: { seq: number; messageId: string }[] = [];
       if (total > 0) {
         for await (const m of client.fetch(`${Math.max(1, total - 299)}:${total}`, { envelope: true })) {
           const addrs = [...(m.envelope?.to ?? []), ...(m.envelope?.cc ?? [])].map((x) => x.address || "");
-          if (findToken(addrs)) matches.push({ seq: m.seq, messageId: m.envelope?.messageId || "" });
+          const from = (m.envelope?.from?.[0]?.address || "").toLowerCase();
+          const subject = m.envelope?.subject || "";
+          const byToken = !!findToken(addrs);
+          const byReply = isReplySubject(subject) && subjectEventIds(subject).length > 0 && (known.has(from) || (from === ownL && addrs.some((a) => known.has(a.toLowerCase()))));
+          if (byToken || byReply) matches.push({ seq: m.seq, messageId: m.envelope?.messageId || "" });
         }
       }
       // Skip mail that was already handled without downloading it again.
@@ -152,7 +198,7 @@ async function collect(user: string): Promise<{ messages: InboundMessage[]; erro
         const delivered = p.headers.get("delivered-to");
         if (typeof delivered === "string") addrs.push(delivered);
         else if (Array.isArray(delivered)) for (const d of delivered) if (typeof d === "string") addrs.push(d);
-        out.push({ messageId: p.messageId || m.messageId || `seq-${m.seq}`, from: p.from?.value?.[0]?.address || "", to: addrs, text: p.text || "" });
+        out.push({ messageId: p.messageId || m.messageId || `seq-${m.seq}`, from: p.from?.value?.[0]?.address || "", to: addrs, text: p.text || "", subject: p.subject || "" });
       }
     } finally {
       lock.release();

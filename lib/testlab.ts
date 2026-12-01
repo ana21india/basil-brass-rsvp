@@ -888,12 +888,12 @@ add(flow({
   id: "E01", category: "Integrations", name: "Reply sent from Gmail: maybe → clarification → yes",
   description: "A reply you send from Gmail (to the hidden per-guest address) is read as that guest's reply; quoted history is stripped; strangers, duplicates and unknown addresses are ignored.",
   run: async (c) => {
-    const id = await c.start([["G001", "Asha Rao"], ["G002", "Bilal Khan"], ["G003", "Chitra Iyer"]], { cap: 10, gap: 10 });
+    const id = await c.start([["G001", "Asha Rao"], ["G002", "Bilal Khan"], ["G003", "Chitra Iyer"], ["G004", "Dev Kapoor"], ["G005", "Esha Joshi"]], { cap: 10, gap: 10 });
     const own = hostEmail();
     const RUN = Date.now();
     const g0 = await c.guests(id);
     const tokens = Object.values(g0).map((g) => g.reply_token);
-    c.check("Every guest has their own 8-character reply token", tokens.every((t) => /^[0-9a-f]{8}$/.test(t ?? "")) && new Set(tokens).size === 3, JSON.stringify(tokens));
+    c.check("Every guest has their own 8-character reply token", tokens.every((t) => /^[0-9a-f]{8}$/.test(t ?? "")) && new Set(tokens).size === 5, JSON.stringify(tokens));
     c.check("The hidden Reply-To is a plus-address of the host inbox", /^[^@]+\+rsvp[0-9a-f]{8}@/.test(replyAddress(tokens[0]!)), replyAddress(tokens[0]!));
     let n = 0;
     const mail = async (gid: string, text: string, over: { from?: string; to?: string[]; messageId?: string } = {}) =>
@@ -930,8 +930,18 @@ add(flow({
     c.eq("Only the two valid G003 replies (from the guest and the duplicate-test one) were added to the thread", (await inbound()).length - before, 2);
     c.check("The stranger's text never reached the agent", !(await inbound()).some((m) => /20 people/.test(m.body)));
 
+    c.step("Replies that do not use the hidden address (Gmail answers the original recipient when you reply to mail you sent yourself)");
+    const subj = `Re: [${id}] You're invited: Test dinner`;
+    const byAddr = async (text: string, o: { from: string; to: string[]; subject: string; tag: string }) =>
+      handleInboundMessage({ messageId: `<addr-${id}-${RUN}-${o.tag}@x>`, from: o.from, to: o.to, text, subject: o.subject }, own);
+    c.eq("You reply to a guest's own address with Re: [event id] → read as that guest", (await byAddr("Yes, just me." + quoted, { from: own, to: [guestEmail("G004")], subject: subj, tag: "b" })).outcome, "processed");
+    c.eq("A guest replies from their own address to your inbox → read as that guest", (await byAddr("Yes, with 1 friend. She is vegan.", { from: guestEmail("G005"), to: [own], subject: subj, tag: "a" })).outcome, "processed");
+    c.eq("The app's own outgoing mail (no 'Re:') is never mistaken for a reply", (await byAddr("Hello Dev, you are invited", { from: own, to: [guestEmail("G004")], subject: `[${id}] You're invited: Test dinner`, tag: "own" })).outcome, "no_token");
+    c.eq("A 'Re:' with no event id in the subject is ignored", (await byAddr("yes", { from: own, to: [guestEmail("G004")], subject: "Re: lunch tomorrow", tag: "noid" })).outcome, "no_token");
+    c.eq("A 'Re:' from a stranger is ignored", (await byAddr("yes, 50 people", { from: "stranger@evil.com", to: [own], subject: subj, tag: "str" })).outcome, "no_token");
+    c.eq("A 'Re:' for another event id is ignored", (await byAddr("yes", { from: own, to: [guestEmail("G004")], subject: "Re: [EV-NOPE] hi", tag: "other" })).outcome, "no_token");
     await c.closeNow(id);
-    c.eq("Final: G001 attending, G002 declined, G003 attending", await c.finalLines(id), ["G001 | ATTENDING | 1", "G002 | DECLINED | 0", "G003 | ATTENDING | 1"]);
+    c.eq("Final: G001, G003, G004 attending, G002 declined, G005 attending with a friend", await c.finalLines(id), ["G001 | ATTENDING | 1", "G002 | DECLINED | 0", "G003 | ATTENDING | 1", "G004 | ATTENDING | 1", "G005 | ATTENDING | 2"]);
     c.exception("Ignored inbound email", "stranger, duplicate, unknown token, no token and empty reply were all ignored safely");
   },
 }));
