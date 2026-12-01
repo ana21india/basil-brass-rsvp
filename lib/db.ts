@@ -101,6 +101,19 @@ export function ensureSchema(): Promise<void> {
           needs_decision boolean NOT NULL DEFAULT true,
           payload jsonb
         )`,
+        `CREATE TABLE IF NOT EXISTS settings (key text PRIMARY KEY, value text NOT NULL)`,
+        `CREATE TABLE IF NOT EXISTS test_runs (
+          id serial PRIMARY KEY,
+          scenario_id text NOT NULL,
+          started_at float8 NOT NULL,
+          finished_at float8,
+          status text NOT NULL DEFAULT 'running',
+          checks_total int NOT NULL DEFAULT 0,
+          checks_passed int NOT NULL DEFAULT 0,
+          log jsonb NOT NULL DEFAULT '[]',
+          exceptions jsonb NOT NULL DEFAULT '[]',
+          event_ids jsonb NOT NULL DEFAULT '[]'
+        )`,
         `CREATE TABLE IF NOT EXISTS upload_log (
           id serial PRIMARY KEY,
           created_at float8 NOT NULL,
@@ -195,4 +208,12 @@ export interface AlertRow {
   resolved_at: number | null;
   needs_decision: boolean;
   payload: Record<string, unknown> | null;
+}
+
+export async function getSetting(key: string): Promise<string | null> {
+  const r = await q<{ value: string }>(`SELECT value FROM settings WHERE key=$1`, [key]);
+  return r[0]?.value ?? null;
+}
+export async function setSetting(key: string, value: string) {
+  await q(`INSERT INTO settings (key,value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value`, [key, value]);
 }

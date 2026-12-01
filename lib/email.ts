@@ -1,5 +1,5 @@
 import { Resend } from "resend";
-import { q, type MessageRow } from "./db";
+import { q, getSetting, type MessageRow } from "./db";
 
 export interface OutMail {
   event_id: string;
@@ -36,6 +36,7 @@ export async function flushOutbox(budgetMs = 45_000): Promise<{ sent: number; fa
   const deadline = Date.now() + budgetMs;
   let sent = 0;
   let failed = 0;
+  let testLive: boolean | undefined;
 
   // Recover rows stuck in "sending" (e.g. a function was killed mid-send).
   await q(`UPDATE messages SET delivery='queued' WHERE delivery='sending' AND created_at < $1`, [Date.now() - 5 * 60_000]);
@@ -51,6 +52,13 @@ export async function flushOutbox(budgetMs = 45_000): Promise<{ sent: number; fa
     );
     if (rows.length === 0) break;
     const m = rows[0];
+    if (m.event_id.startsWith("TEST-")) {
+      if (testLive === undefined) testLive = (await getSetting("test_live_mail")) === "1";
+      if (!testLive) {
+        await q(`UPDATE messages SET delivery='simulated', delivery_note=$2 WHERE id=$1`, [m.id, "Test event: stored in the thread, not sent to Gmail (switch on in Test lab)"]);
+        continue;
+      }
+    }
     const key = process.env.RESEND_API_KEY;
     const mock = mockRecipient();
     if (!key || !mock) {

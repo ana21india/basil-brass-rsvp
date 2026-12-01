@@ -2,13 +2,14 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { buildState } from "@/lib/state";
+import TestLab from "./TestLab";
 
 type State = Awaited<ReturnType<typeof buildState>>;
 type EventView = State["events"][number];
 type Msg = State["messages"][number];
 type Alert = State["alerts"][number];
 
-const TABS = ["Upload", "Events", "Guests", "Mail threads", "Host alerts", "Headcount", "Errors"] as const;
+const TABS = ["Upload", "Events", "Guests", "Mail threads", "Host alerts", "Headcount", "Errors", "Test lab"] as const;
 type Tab = (typeof TABS)[number];
 
 const SAMPLES = [
@@ -88,7 +89,7 @@ export default function Page() {
       </nav>
       <main>
         {loadErr && <div className="errbox">Could not load data: {loadErr}</div>}
-        {tab !== "Upload" && tab !== "Errors" && tab !== "Events" && events.length > 0 && (
+        {tab !== "Upload" && tab !== "Errors" && tab !== "Events" && tab !== "Test lab" && events.length > 0 && (
           <div className="row" style={{ marginBottom: 12 }}>
             <label className="muted">Event</label>
             <select value={eventId} onChange={(e) => setEventId(e.target.value)}>
@@ -106,6 +107,7 @@ export default function Page() {
         {tab === "Mail threads" && <ThreadsTab ev={cur} messages={state?.messages ?? []} onChange={refresh} />}
         {tab === "Host alerts" && <AlertsTab alerts={state?.alerts ?? []} events={events} onChange={refresh} />}
         {tab === "Headcount" && <HeadcountTab ev={cur} now={now} />}
+        {tab === "Test lab" && <TestLab onOpen={(id, t) => { setEventId(id); setTab(t); }} />}
         {tab === "Errors" && <ErrorsTab uploads={state?.uploads ?? []} messages={state?.messages ?? []} />}
       </main>
     </>
@@ -140,7 +142,7 @@ function UploadTab({ onDone }: { onDone: () => void }) {
 
   async function runSample(name: string) {
     try {
-      const r = await fetch(`/samples/${name}`);
+      const r = await fetch(`/api/samples/${name}`);
       if (!r.ok) throw new Error("sample not found");
       const blob = await r.blob();
       await send(new File([blob], name, { type: blob.type }));
@@ -172,7 +174,7 @@ function UploadTab({ onDone }: { onDone: () => void }) {
             {SAMPLES.map(([f, d]) => <option key={f} value={f}>{f.replace(".xlsx", "")} — {d}</option>)}
           </select>
           <button className="btn" disabled={busy || !pick} onClick={() => runSample(pick)}>Run sample</button>
-          {pick ? <a className="btn ghost" href={`/samples/${pick}`} download>Download</a> : <span className="btn ghost" style={{ opacity: 0.5, cursor: "default" }}>Download</span>}
+          {pick ? <a className="btn ghost" href={`/api/samples/${pick}`} download>Download</a> : <span className="btn ghost" style={{ opacity: 0.5, cursor: "default" }}>Download</span>}
         </div>
         {res && res.ok && (
           <div className="okbox">
@@ -209,7 +211,7 @@ function EventsTab({ events, now, onChange, onOpen }: { events: EventView[]; now
         return (
           <div className="card" key={e.event.event_id}>
             <div className="row" style={{ justifyContent: "space-between" }}>
-              <h3>{e.event.event_id} · {e.event.event_name}</h3>
+              <h3>{e.event.event_id.startsWith("TEST-") && <span className="pill warn">TEST</span>} {e.event.event_id} · {e.event.event_name}</h3>
               <span className={"pill " + (e.event.status === "running" ? "warn" : "ok")}>{e.event.status === "running" ? "RSVP OPEN" : "CLOSED"}</span>
             </div>
             <div className="muted">Host: {e.event.host_email}</div>

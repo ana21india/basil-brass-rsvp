@@ -24,7 +24,7 @@ Next.js (App Router, TypeScript) on Vercel · Neon Postgres · Google Gemini API
 npm install
 copy .env.example .env.local     # then fill in the values
 npm run dev                      # http://localhost:3000
-npm test                         # 77 unit tests
+npm test                         # unit tests
 ```
 
 Tables are created automatically on first request. No migration step.
@@ -89,12 +89,25 @@ Format: `Invalid field found: venue_capacity (Event, row 2): got "asbd", expecte
 
 Warnings that still run: extra columns, window not longer than the gap (no reminders), fewer than two gaps fit, VIPs alone exceed capacity.
 
+## Test lab (in the dashboard)
+
+The **Test lab** tab runs 32 end-to-end scenarios (11 file-validation and 21 flow scenarios) against the real system (real database, real Gemini reading, the same code the dashboard uses). Time is simulated, so reminder gaps and the RSVP window are skipped forward instead of waited for. For every scenario it shows each step, each check (pass or fail with expected vs actual) and every exception handled, and links to the test event's Guests, Mail threads, Host alerts and Headcount views.
+
+* Test events are named `TEST-...`. Their emails are stored and visible in Mail threads (marked `simulated`) but not sent, so a full run does not use up Resend's 100 emails a day. A checkbox switches real delivery on.
+* Scenario groups: file validation (V), reminders (R), reply reading (P), seating (S), VIP handling (H), host decisions (D) and robustness (X, such as concurrent ticks and two events at once).
+* Every flow scenario also checks global rules: the caterer is never emailed, subjects start with the event ID, at most 2 reminders and 1 clarification per guest, one Final headcount, seats never exceed capacity, declined guests are never emailed again, and the exact final line format.
+* From the command line: `npx tsx --env-file=.env.local scripts/run-tests.ts` (optionally with scenario id prefixes such as `V` or `H01`).
+
+### Test and demo addresses
+
+Everything derives from `MOCK_RECIPIENT`: the host is that address, and guests are plus-addressed variants (`you+g001@gmail.com`, `you+g002@gmail.com`, ...). They are different strings, so the duplicate-email rule still holds, but all land in one inbox.
+
 ## Code layout
 
 * `lib/core/*` pure, tested logic (validation, workbook reading, seating, plus-one/reply normalisation, dietary, scheduling, headcount format). No database or UI.
 * `lib/agent.ts` the state machine (upload, replies, tick, close, host decisions).
 * `lib/ai.ts`, `lib/email.ts`, `lib/db.ts`, `lib/templates.ts` integrations and wording.
-* `app/` dashboard and API routes. `scripts/make-samples.ts` regenerates `public/samples/*.xlsx`.
+* `app/` dashboard and API routes. `lib/samples.ts` builds the sample workbooks on demand (`/api/samples/<name>`), with guest addresses derived from `MOCK_RECIPIENT`, so no personal address is stored in the repo. `lib/testlab.ts` holds the Test lab scenarios.
 * `tests/` unit tests (validation rules, VIP ordering, tie-break, whole-party waitlisting, over-capacity VIPs, over-4 plus-ones, scheduling, exact output format, shipped samples).
 
 ## Deploy

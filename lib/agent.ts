@@ -314,9 +314,11 @@ async function checkVipOverCapacity(ev: EventRow) {
 // tick: reminders, VIP heads-up, window close, outbox
 // ---------------------------------------------------------------------------
 
-export async function tick(opts: { flush?: boolean } = {}) {
+export async function tick(opts: { flush?: boolean; only?: string[] } = {}) {
   const now = Date.now();
-  const events = await q<EventRow>(`SELECT * FROM events WHERE status='running'`);
+  const events = opts.only
+    ? await q<EventRow>(`SELECT * FROM events WHERE status='running' AND event_id = ANY($1)`, [opts.only])
+    : await q<EventRow>(`SELECT * FROM events WHERE status='running'`);
   let reminders = 0;
   let closed = 0;
   for (const ev of events) {
