@@ -81,14 +81,37 @@ Please reply by ${fmtTime(closeMs)}.${SIGN}`,
   };
 }
 
-export function clarificationFallback(ev: Ev, g: Gu, closeMs: number) {
+export interface KnownDetails {
+  plusOnes: number | null;
+  dietaryOwn: string | null;
+  dietaryPlusOnes: string | null;
+}
+
+/** "1 plus-one; dietary: Jain Food", or "" when the guest has not told us anything yet. */
+export function describeKnown(k?: KnownDetails): string {
+  if (!k) return "";
+  const parts: string[] = [];
+  if (k.plusOnes !== null && k.plusOnes !== undefined) parts.push(k.plusOnes === 0 ? "just you" : `${k.plusOnes} plus-one${k.plusOnes === 1 ? "" : "s"}`);
+  const diet = [k.dietaryOwn && `yours: ${k.dietaryOwn}`, k.dietaryPlusOnes && `for your guest${k.plusOnes && k.plusOnes > 1 ? "s" : ""}: ${k.dietaryPlusOnes}`].filter(Boolean);
+  if (diet.length) parts.push("dietary needs (" + diet.join("; ") + ")");
+  return parts.join(", ");
+}
+
+/**
+ * The one follow-up for a "maybe". It asks ONLY for a clear yes or no. Anything the guest
+ * already told us (plus-ones, dietary needs) is acknowledged and kept, never asked for again.
+ */
+export function clarificationFallback(ev: Ev, g: Gu, closeMs: number, known?: KnownDetails) {
+  const noted = describeKnown(known);
   return {
     subject: `[${ev.event_id}] Quick question about your RSVP`,
     body: `Hello ${first(g.name)},
 
-Thank you for replying about ${ev.event_name}. We could not tell for sure whether you are coming.
-
-Could you let us know: are you attending, yes or no? If yes, how many people in total (including anyone with you), and any dietary requirements?
+Thank you for replying about ${ev.event_name}. We could not tell for sure whether you are coming, and a "maybe" cannot hold a seat.
+${noted ? `
+We have noted: ${noted}. We will keep that unless you tell us it has changed.
+` : ""}
+Could you simply reply YES or NO: are you attending?${noted ? "" : " (If yes, feel free to tell us who is coming with you and any dietary needs.)"}
 
 This is our one follow-up, and we need a clear answer by ${fmtTime(closeMs)}.${SIGN}`,
   };

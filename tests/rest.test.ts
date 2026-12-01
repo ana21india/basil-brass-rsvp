@@ -8,6 +8,7 @@ import {
   totalHeadcount,
 } from "@/lib/core/headcount";
 import { closeAt, reminderDue, vipSilenceAlertDue } from "@/lib/core/schedule";
+import { clarificationFallback, describeKnown } from "@/lib/templates";
 
 describe("reply normalisation", () => {
   it("yes without number => 0 plus-ones", () => {
@@ -116,5 +117,29 @@ describe("scheduling", () => {
     expect(vipSilenceAlertDue(s, 10, close, t0 + 20 * MIN)).toBe(true);
     expect(vipSilenceAlertDue({ ...s, alerted: true }, 10, close, t0 + 25 * MIN)).toBe(false);
     expect(vipSilenceAlertDue({ ...s, replied: true }, 10, close, t0 + 25 * MIN)).toBe(false);
+  });
+});
+
+describe("clarification email", () => {
+  const ev = { event_id: "EV-1", event_name: "Dinner" };
+  const g = { guest_id: "G001", name: "Asha Rao", vip: false };
+  it("asks only for a yes or no and acknowledges what was already said", () => {
+    const m = clarificationFallback(ev, g, Date.now(), { plusOnes: 1, dietaryOwn: "Jain Food", dietaryPlusOnes: null });
+    expect(m.body).toMatch(/YES or NO/);
+    expect(m.body).toMatch(/1 plus-one/);
+    expect(m.body).toMatch(/Jain Food/);
+    expect(m.body).not.toMatch(/how many/i);
+    expect(m.body).not.toMatch(/any dietary requirements/i);
+    expect(m.body).not.toMatch(/feel free to tell us/i);
+  });
+  it("only invites extra details when nothing was given", () => {
+    const m = clarificationFallback(ev, g, Date.now());
+    expect(m.body).toMatch(/YES or NO/);
+    expect(m.body).toMatch(/feel free to tell us/);
+  });
+  it("describes what is known", () => {
+    expect(describeKnown({ plusOnes: 0, dietaryOwn: null, dietaryPlusOnes: null })).toBe("just you");
+    expect(describeKnown({ plusOnes: 3, dietaryOwn: "vegan", dietaryPlusOnes: "vegan" })).toMatch(/3 plus-ones, dietary needs \(yours: vegan; for your guests: vegan\)/);
+    expect(describeKnown({ plusOnes: null, dietaryOwn: null, dietaryPlusOnes: null })).toBe("");
   });
 });

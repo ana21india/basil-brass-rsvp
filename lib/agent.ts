@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { enqueue, flushOutbox } from "./email";
 import { readReply, groupDietary, draftClarification } from "./ai";
 import { parseAndValidate } from "./core/readWorkbook";
-import { computeSeating, vipSeatDemand } from "./core/seating";
+import { computeSeating, vipSeatDemand, MAX_AUTO_PLUS_ONES } from "./core/seating";
 import { countDietary, type DietaryPerson } from "./core/dietary";
 import { finalHeadcountSubject, formatFinalHeadcountBody } from "./core/headcount";
 import { reminderDue, vipSilenceAlertDue } from "./core/schedule";
@@ -220,20 +220,22 @@ async function handleLiveReply(ev: EventRow, guest: GuestDb, text: string, r: Re
   } else if (r.status === "no") {
     await updateGuest(id.e, id.g, { answer: "no", plus_ones: 0, needs_host: false, clear_at: prev === "no" ? guest.clear_at : now });
   } else if (r.status === "yes") {
-    const keepParty = r.plus_one_basis === null && prev === "yes";
+    // Details given earlier (even in a "maybe") are kept when this reply does not restate them.
+    const keepParty = r.plus_one_basis === null && (prev === "yes" || guest.plus_basis !== null);
     const plus = keepParty ? guest.plus_ones : (r.plus_ones ?? 0);
-    const noDiet = r.dietary_own === null && r.dietary_plus_ones === null && prev === "yes";
+    const noDiet = r.dietary_own === null && r.dietary_plus_ones === null && (prev === "yes" || !!guest.dietary_own || !!guest.dietary_pp);
+    const needsHost = r.needs_host_review || plus > MAX_AUTO_PLUS_ONES;
     await updateGuest(id.e, id.g, {
       answer: "yes",
       plus_ones: plus,
       plus_basis: keepParty ? guest.plus_basis : r.plus_one_basis,
       dietary_own: noDiet ? guest.dietary_own : r.dietary_own,
       dietary_pp: noDiet ? guest.dietary_pp : r.dietary_plus_ones,
-      needs_host: r.needs_host_review,
+      needs_host: needsHost,
       host_declined: false,
       clear_at: prev === "yes" ? guest.clear_at : now,
     });
-    if (r.needs_host_review) {
+    if (needsHost) {
       const over4 = plus > 4;
       hostAlert = {
         type: over4 ? "over4" : "odd_reply",
@@ -247,6 +249,19 @@ async function handleLiveReply(ev: EventRow, guest: GuestDb, text: string, r: Re
       title: `Unusual reply from ${guest.name} (${guest.guest_id})`,
       detail: `${guest.name} (${guest.guest_id}) replied:\n"${text}"\n\nGemini reads this as: ${r.status}. ${r.reason}`,
     };
+  }
+
+  // A "maybe" can still carry useful details ("might come with my wife, I eat Jain food").
+  // Remember them so they are used if the guest later just says yes.
+  if ((r.status === "maybe" || r.status === "unclear") && prev === "none") {
+    const patch: Partial<GuestDb> = {};
+    if (r.plus_ones !== null) {
+      patch.plus_ones = r.plus_ones;
+      patch.plus_basis = r.plus_one_basis ?? "stated";
+    }
+    if (r.dietary_own) patch.dietary_own = r.dietary_own;
+    if (r.dietary_plus_ones) patch.dietary_pp = r.dietary_plus_ones;
+    if (Object.keys(patch).length) await updateGuest(id.e, id.g, patch);
   }
 
   if (hostAlert) {
@@ -270,8 +285,13 @@ async function handleLiveReply(ev: EventRow, guest: GuestDb, text: string, r: Re
     if (!guest.clarification_sent) {
       const claimed = await q(`UPDATE guests SET clarification_sent=true WHERE event_id=$1 AND guest_id=$2 AND NOT clarification_sent RETURNING guest_id`, [id.e, id.g]);
       if (claimed.length) {
-        const fb = T.clarificationFallback(evT(ev), guT(guest), ev.close_at);
-        const drafted = await draftClarification({ guestName: guest.name, vip: guest.vip, eventName: ev.event_name, replyText: text, deadline: T.fmtTime(ev.close_at) });
+        const known: T.KnownDetails = {
+          plusOnes: r.plus_ones,
+          dietaryOwn: r.dietary_own ?? guest.dietary_own,
+          dietaryPlusOnes: r.dietary_plus_ones ?? guest.dietary_pp,
+        };
+        const fb = T.clarificationFallback(evT(ev), guT(guest), ev.close_at, known);
+        const drafted = await draftClarification({ guestName: guest.name, vip: guest.vip, eventName: ev.event_name, replyText: text, deadline: T.fmtTime(ev.close_at), alreadyKnown: T.describeKnown(known) || undefined });
         await enqueue({ event_id: id.e, guest_id: id.g, kind: "clarification", to: guest.email, subject: fb.subject, body: drafted || fb.body });
       }
     } else if (guest.vip) {

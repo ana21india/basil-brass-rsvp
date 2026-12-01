@@ -600,6 +600,38 @@ add(flow({
   },
 }));
 
+add(flow({
+  id: "P07", category: "Replies", name: "A maybe with details: not asked again, and remembered",
+  description: "Details given in a 'maybe' (plus-one, dietary need) are acknowledged in the clarification, never asked for again, and used when the guest later just says yes.",
+  run: async (c) => {
+    const id = await c.start([["G001", "Asha Rao"], ["G002", "Bilal Khan"]], { cap: 10, gap: 10 });
+    const r = await c.reply(id, "G001", "Yes I might come and get a plus one. I would like Jain Food.");
+    c.check("Read as a maybe, with the details picked up", r.reading.status === "maybe" && r.reading.plus_ones === 1 && !!r.reading.dietary_own, JSON.stringify(r.reading));
+    let g = (await c.guests(id)).G001;
+    c.check("The details are remembered even though the answer is not yes yet", g.plus_ones === 1 && !!g.dietary_own && g.answer === "none", JSON.stringify({ answer: g.answer, plus: g.plus_ones, diet: g.dietary_own }));
+    const cl = (await c.out(id, "G001", "clarification"))[0];
+    c.info("Clarification sent: " + (cl?.body ?? "").replace(/\n+/g, " / ").slice(0, 400));
+    c.check("The clarification asks for a yes or no", /yes/i.test(cl?.body ?? "") && /no/i.test(cl?.body ?? ""), cl?.body);
+    c.check("It does NOT ask how many people are coming", !/how many|total number of people|number of (people|guests)/i.test(cl?.body ?? ""), cl?.body);
+    c.check("It does NOT ask for dietary requirements again", !/(any|your|what are your|let us know (your|any)) dietary (requirements|needs|restrictions)/i.test(cl?.body ?? ""), cl?.body);
+    c.check("It shows what it already noted (the plus-one or the Jain food)", /plus[- ]one|jain|\b1\b/i.test(cl?.body ?? ""), cl?.body);
+    c.step("The guest now answers with just a yes");
+    await c.reply(id, "G001", "Yes, I'll be there.");
+    g = (await c.guests(id)).G001;
+    c.eq("They are attending with the plus-one they mentioned earlier", [g.answer, g.plus_ones], ["yes", 1]);
+    c.check("…and the dietary need is kept", !!g.dietary_own && /jain/i.test(g.dietary_own), String(g.dietary_own));
+    c.eq("Still exactly one clarification", (await c.out(id, "G001", "clarification")).length, 1);
+    c.step("A big party mentioned in a maybe is still held for the host");
+    await c.reply(id, "G002", "Maybe, I might bring 6 colleagues.");
+    await c.reply(id, "G002", "Yes, I'll come.");
+    c.eq("Party over 4 plus-ones is not auto-seated even though the number came from the earlier message", (await c.guests(id)).G002.needs_host, true);
+    await c.closeNow(id);
+    const lines = await c.finalLines(id);
+    c.eq("Final: G001 attends with 2 seats, G002 is held for the host", lines, ["G001 | ATTENDING | 2", "G002 | WAITLISTED | 0"]);
+    c.check("Dietary summary includes Jain", Object.keys((await c.event(id)).final_dietary ?? {}).some((k) => /jain/i.test(k)), JSON.stringify((await c.event(id)).final_dietary));
+  },
+}));
+
 // ---- Seating ----------------------------------------------------------------
 add(flow({
   id: "S01", category: "Seating", name: "Whole-party waitlisting and skip-ahead",
