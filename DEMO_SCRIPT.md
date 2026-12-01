@@ -18,8 +18,10 @@ Use `sample_valid_dinner.xlsx` (EV-01, 12 guests, G003 and G004 are VIPs, capaci
 
 **4:15 Waitlist (45s).** Upload `sample_waitlist_demo.xlsx` (capacity 6): reply yes with plus-ones for several guests so a party does not fit. At close, show that party WAITLISTED whole and the waitlist email. Optionally upload `sample_party_over_4.xlsx` and reply "yes, 6 of us plus 5 cousins" to show the over-4 host alert.
 
-**5:00 Final headcount (45s).** When the window closes: host inbox shows `[EV-01] Final headcount` with the exact `G001 | ATTENDING | 2` lines, total, dietary counts. Headcount tab shows "Ready to send to the caterer". Type a late reply as a guest: it appears as Host decision needed; click Accept.
+**5:00 Final headcount (45s).** When the window closes: host inbox shows `[EV-01] Final headcount` with the exact `G001 | ATTENDING | 2` lines, total, dietary counts. Headcount tab shows "Ready to send to the caterer" and the **seat map**: VIP parties first (crowns), then reply order, a waitlisted party outside the seats; click a seat to jump to that guest's thread. Type a late reply as a guest: it appears as Host decision needed; click Accept.
 
 **5:45 Bad file (30s).** Upload `TC02_invalid_capacity_text.xlsx`: exact error `Invalid field found: venue_capacity (Event, row 2): got "asbd", expected a whole number of 1 or more`. Then `TC09_many_errors_at_once.xlsx` to show all errors at once and that the app keeps running. Errors tab lists both.
+
+**Also show (30s).** The **Needs your attention** panel on the right of every tab (VIP decisions first, Accept / Hold / Decline in place) and, in the Test lab, the case scorecard (100 / 100) with the step-by-step log of any scenario.
 
 **Tips.** Short windows make a good demo: you can edit a sample's Event sheet (gap 1, window 6). Use Delete on the Events tab to re-run a file. Resend free tier is 100 emails/day, so do not run too many large events back to back.

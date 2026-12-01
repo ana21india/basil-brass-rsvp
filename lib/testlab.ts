@@ -426,6 +426,24 @@ add({
   },
 });
 
+add({
+  id: "V12", category: "Validation", name: "RSVP window over two hours",
+  description: "The final headcount is due within two hours of upload, so a window longer than 120 minutes is rejected with a clear message; exactly 120 is accepted.",
+  run: async (c) => {
+    const id = c.eid();
+    c.step("Upload a file whose rsvp_window_minutes is 180");
+    const out = await c.upload(guestRows(ABC), eventRow(id, 10, 5, 180));
+    c.eq("Exact error", out.errors, ['Invalid field found: rsvp_window_minutes (Event, row 2): got "180", expected a whole number from 1 to 120 (the final headcount is due within two hours of upload)']);
+    c.check("Rejected, host told", !out.ok && out.hostNotified);
+    await noMailToGuests(c, id);
+    await noEvent(c, id);
+    c.exception("File rejected", out.errors[0]);
+    c.step("Upload the same file with a window of exactly 120");
+    const ok = await c.upload(guestRows(ABC), eventRow(id, 10, 5, 120));
+    c.check("120 minutes is accepted", ok.ok, ok.errors.join(" | "));
+    c.eq("Invitations went out", (await c.msgs(id)).filter((m) => m.kind === "invitation").length, 3);
+  },
+});
 // ---- Reminders --------------------------------------------------------------
 add(flow({
   id: "R01", category: "Reminders", name: "Reminder cadence: 2 reminders, one gap apart",
@@ -991,6 +1009,7 @@ add(flow({
     c.eq("An unknown token is ignored", (await mail("G003", "yes", { to: [replyAddress("deadbeef")] })).outcome, "unknown_token");
     c.eq("An ordinary email with no token is ignored", (await mail("G003", "yes", { to: ["someone@example.com"] })).outcome, "no_token");
     c.eq("A reply that is only quoted history is ignored", (await mail("G003", "> just a quote\n> nothing new")).outcome, "empty");
+    c.eq("An out-of-office auto-reply is ignored", await (async () => (await handleInboundMessage({ messageId: "<auto-" + id + "-" + RUN + "@x>", from: own, to: [replyAddress(g0.G003.reply_token!)], text: "I am out of the office until Monday.", subject: "Automatic reply: Re: [" + id + "] hi", auto: true }, own)).outcome)(), "auto_reply");
     c.eq("Only the two valid G003 replies (from the guest and the duplicate-test one) were added to the thread", (await inbound()).length - before, 2);
     c.check("The stranger's text never reached the agent", !(await inbound()).some((m) => /20 people/.test(m.body)));
 
@@ -1009,6 +1028,29 @@ add(flow({
     c.exception("Ignored inbound email", "stranger, duplicate, unknown token, no token and empty reply were all ignored safely");
   },
 }));
+add(flow({
+  id: "E02", category: "Integrations", name: "A reply counts by when it arrived, not when it is read",
+  description: "A guest's email that reached the mailbox before the deadline is on time even if the app reads it after the deadline; one that arrived after is a late reply for the host.",
+  run: async (c) => {
+    const id = await c.start([["G001", "Asha Rao"], ["G002", "Bilal Khan"]], { cap: 10, gap: 10 });
+    const own = hostEmail();
+    const g = await c.guests(id);
+    const send = (gid: string, text: string, date: number, tag: string) =>
+      handleInboundMessage({ messageId: `<recv-${id}-${Date.now()}-${tag}@x>`, from: guestEmail(gid), to: [replyAddress(g[gid].reply_token!)], text, subject: `Re: [${id}] You're invited`, date }, own);
+    c.step("The window ended 30 seconds ago, but the agent has not closed the event yet");
+    const closeAt = Date.now() - 30_000;
+    await q(`UPDATE events SET close_at=$2 WHERE event_id=$1`, [id, closeAt]);
+    c.step("G001's email arrived 60 seconds BEFORE the deadline (the app only reads it now)");
+    c.eq("Processed", (await send("G001", "Yes, just me.", closeAt - 60_000, "a")).outcome, "processed");
+    c.eq("It is treated as an on-time answer, not a late one", [(await c.guests(id)).G001.answer, (await c.alerts(id, "late_reply")).length], ["yes", 0]);
+    c.eq("The event was not closed by reading it", (await c.event(id)).status, "running");
+    c.step("G002's email arrived 10 seconds AFTER the deadline");
+    c.eq("Processed", (await send("G002", "Yes, just me too.", closeAt + 10_000, "b")).outcome, "processed");
+    c.eq("It is a late reply: the event closes first and the host gets a decision to make", [(await c.event(id)).status, (await c.alerts(id, "late_reply")).length], ["closed", 1]);
+    c.eq("Final: G001 is seated, G002 waits for the host", await c.finalLines(id), ["G001 | ATTENDING | 1", "G002 | NO_REPLY | 0"]);
+  },
+}));
+
 // ---------------------------------------------------------------------------
 // Runner
 // ---------------------------------------------------------------------------

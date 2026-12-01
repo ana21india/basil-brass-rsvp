@@ -155,7 +155,7 @@ export async function handleUpload(buf: Buffer, filename: string): Promise<Uploa
 
 export class ReplyError extends Error {}
 
-export async function processReply(eventId: string, guestId: string, rawText: string, opts: { via?: "email" } = {}) {
+export async function processReply(eventId: string, guestId: string, rawText: string, opts: { via?: "email"; receivedAt?: number } = {}) {
   const text = rawText.trim();
   if (!text) throw new ReplyError("The reply is empty.");
   let ev = await getEvent(eventId);
@@ -163,14 +163,16 @@ export async function processReply(eventId: string, guestId: string, rawText: st
   const guest = await getGuest(eventId, guestId);
   if (!guest) throw new ReplyError(`Guest ${guestId} was not found in ${eventId}.`);
 
-  if (ev.status === "running" && Date.now() >= ev.close_at) {
+  // A reply counts by when it reached the mailbox: one that arrived before the deadline is on time even if it is read after it.
+  const at = Math.min(opts.receivedAt ?? Date.now(), Date.now());
+  if (ev.status === "running" && at >= ev.close_at) {
     await closeEvent(eventId);
     ev = (await getEvent(eventId))!;
   }
 
   const thread = await q<MessageRow>(`SELECT * FROM messages WHERE event_id=$1 AND guest_id=$2 ORDER BY id`, [eventId, guestId]);
   const lastOut = [...thread].reverse().find((m) => m.direction === "out");
-  const now = Date.now();
+  const now = at;
   const inserted = await q<{ id: number }>(
     `INSERT INTO messages (event_id,guest_id,direction,kind,from_addr,to_addr,subject,body,created_at,delivery)
      VALUES ($1,$2,'in',$8,$3,$4,$5,$6,$7,'received') RETURNING id`,

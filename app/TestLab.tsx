@@ -9,7 +9,9 @@ type Run = {
   log: Entry[]; exceptions: { kind: string; detail: string }[]; event_ids: string[];
 };
 type Scn = { id: string; category: string; name: string; description: string };
-type Data = { scenarios: Scn[]; runs: Record<string, Run>; liveMail: boolean };
+type ScoredRow = { id: string; title: string; points: number; earned: number; state: "earned" | "failed" | "not_run"; scenarios: string[]; failing: string[]; missing: string[] };
+type Rubric = { total: number; max: number; rows: ScoredRow[] };
+type Data = { scenarios: Scn[]; runs: Record<string, Run>; liveMail: boolean; rubric?: Rubric };
 type OpenTab = "Guests" | "Mail threads" | "Headcount" | "Host alerts";
 
 const CATS = ["Validation", "Reminders", "Replies", "Seating", "VIP", "Host decisions", "Robustness", "Integrations"];
@@ -119,6 +121,36 @@ export default function TestLab({ onOpen }: { onOpen: (eventId: string, tab: Ope
         </div>
         {err && <div className="errbox">{err}</div>}
       </div>
+
+      {data?.rubric && (
+        <div className="card tblwrap">
+          <div className="row" style={{ justifyContent: "space-between" }}>
+            <div>
+              <div className="muted">Case score: each requirement of the case, earned only when every scenario that proves it has passed</div>
+              <div className="stat">{data.rubric.total} <span className="muted" style={{ fontSize: 15 }}>/ {data.rubric.max}</span></div>
+            </div>
+            <div className="bar" style={{ width: 220 }}><div style={{ width: `${(data.rubric.total / data.rubric.max) * 100}%` }} /></div>
+          </div>
+          <table>
+            <thead><tr><th></th><th>Requirement</th><th>Points</th><th>Evidence (scenarios)</th></tr></thead>
+            <tbody>
+              {data.rubric.rows.map((r) => (
+                <tr key={r.id}>
+                  <td><span className={"pill " + (r.state === "earned" ? "ok" : r.state === "failed" ? "bad" : "warn")}>{r.state === "earned" ? "✓" : r.state === "failed" ? "✗" : "–"}</span></td>
+                  <td><b>{r.id}</b> {r.title}</td>
+                  <td>{r.earned} / {r.points}</td>
+                  <td className="muted">
+                    {r.scenarios.map((s) => (
+                      <span key={s} style={{ marginRight: 6, fontWeight: r.failing.includes(s) ? 700 : 400, color: r.failing.includes(s) ? "var(--red)" : r.missing.includes(s) ? "var(--muted)" : "var(--green-d)" }}>{s}</span>
+                    ))}
+                    {r.state === "not_run" && <span> (not run yet)</span>}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
 
       <div className="grid">
         <div className="card">

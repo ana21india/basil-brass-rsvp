@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { extractReplyText, findToken, isReplySubject, subjectEventIds } from "@/lib/inbox";
+import { extractReplyText, findToken, isReplySubject, looksAutomatic, subjectEventIds } from "@/lib/inbox";
 import { replyAddress } from "@/lib/recipient";
 
 describe("finding the guest in an inbound address", () => {
@@ -55,5 +55,22 @@ describe("subject rules for replies", () => {
     expect(subjectEventIds("Re: [EV-01] Quick question about your RSVP")).toEqual(["EV-01"]);
     expect(subjectEventIds("Re: [TEST-E01] hi [EV-02]")).toEqual(["TEST-E01", "EV-02"]);
     expect(subjectEventIds("Re: lunch")).toEqual([]);
+  });
+});
+
+describe("automatic mail is never an answer", () => {
+  it("recognises out-of-office replies and bounces", () => {
+    expect(looksAutomatic({ subject: "Automatic reply: Re: [EV-01] You're invited" })).toBe(true);
+    expect(looksAutomatic({ subject: "Out of Office: back on Monday" })).toBe(true);
+    expect(looksAutomatic({ subject: "Undeliverable: [EV-01] You're invited" })).toBe(true);
+    expect(looksAutomatic({ subject: "Re: hi", headers: { "auto-submitted": "auto-replied" } })).toBe(true);
+    expect(looksAutomatic({ subject: "Re: hi", headers: { precedence: "bulk" } })).toBe(true);
+    expect(looksAutomatic({ subject: "Re: hi", headers: { "x-autoreply": "yes" } })).toBe(true);
+    expect(looksAutomatic({ subject: "Re: hi", from: "MAILER-DAEMON@googlemail.com" })).toBe(true);
+  });
+  it("lets real replies through", () => {
+    expect(looksAutomatic({ subject: "Re: [EV-01] You're invited: Dinner" })).toBe(false);
+    expect(looksAutomatic({ subject: "Re: hi", headers: { "auto-submitted": "no" } })).toBe(false);
+    expect(looksAutomatic({ subject: "Re: hi", from: "asha@example.com" })).toBe(false);
   });
 });

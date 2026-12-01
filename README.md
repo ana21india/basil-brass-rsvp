@@ -14,6 +14,10 @@ The system never emails the caterer. The dashboard shows a tally and a "ready to
 
 Upload · Events · Guests · Mail threads (with a box to reply *as* a guest, and Gemini's reading beside each reply) · Host alerts (Accept / Decline / Hold) · Headcount · Errors.
 
+**Needs your attention** is a panel beside every tab: the host decisions waiting on you across all events (VIPs first, highlighted) with Accept / Hold / Decline in place, and an Open link that jumps to that guest's thread. Heads-ups sit below it. Test-lab events never appear there. The Host alerts tab keeps the full history and the VIP watch list.
+
+**Headcount is a seat map.** Every seat of the venue is drawn and filled in seating-priority order: VIP parties first (brass, with a crown on the guest's own seat), then everyone else in reply order (plus-ones in the lighter tone next to their guest). Up to 20 seats are drawn as one banquet table, larger venues as an open hall that snakes so a party stays together. A party waiting for the host's decision, or waitlisted, is shown outside the seats. Seat numbers are priority order, not a real table plan. Click a seat to open that guest's thread. Try `sample_large_hall.xlsx` (110 guests, capacity 120; it sends 110 emails) for the open hall.
+
 ## Stack
 
 Next.js (App Router, TypeScript) on Vercel · Neon Postgres · Google Gemini API · Resend · `exceljs`.
@@ -64,6 +68,7 @@ Vercel's free (Hobby) plan only allows cron jobs about once a day, which is too 
 * Seating is decided in one pass at close: VIPs first (by reply time among themselves), then everyone by the time of the reply that made their answer clear. Exact tie: single before party, then alphabetical. A party that does not fit is waitlisted whole; later parties that do fit are still seated.
 * Plus-ones: stated numbers up to 4 are taken as is. Vague: family = 1+3, friends = 1+2, spouse = 1+1. More than 4 is **not** auto-seated; the host gets an alert (Accept / Decline / Hold). Unaccepted at close, such a party shows as `WAITLISTED`.
 * VIPs: same two-reminder cap with warmer wording; host heads-up if a VIP has not replied one gap after reminder 1; host alerted at once if VIP yeses pass capacity (or at close).
+* If Gemini is unavailable, a keyword reader (`lib/core/fallbackReader.ts`) reads yes / no / maybe / stop, who is coming with the guest ("bringing 2 friends", "me + hubby", "6 of us plus 5 cousins", "+3", the case's family / friends / spouse assumptions) and dietary words, and marks the reading for a double-check. A yes and a no in one message, or anything it cannot read safely, becomes unclear (one clarification); text that tries to instruct the system goes to the host.
 * Declined / "leave me alone" guests are recorded `DECLINED` and never emailed again (not even acknowledgements).
 * Every other reply gets an immediate "we've got your response" email. Seat confirmations and waitlist notices go out only after close.
 * A reply after close becomes a "Host decision needed" item. Accept seats the guest if there is free space (otherwise waitlists them) and tells the guest. **No second Final headcount email is sent.**
@@ -99,18 +104,22 @@ Warnings that still run: extra columns, window not longer than the gap (no remin
 
 Every email to a guest carries a hidden Reply-To such as `you+rsvp1a2b3c4d@gmail.com`. In mock mode all mail arrives in your own Gmail, so you answer as the guest by pressing **Reply** there. The app reads your inbox (IMAP, with a Google App Password), picks out messages addressed to a `+rsvp<token>` address that were sent **from your own account**, strips Gmail's quoted history, and handles the text exactly like a reply typed in the Mail threads box: acknowledgement, one clarification for a "maybe", escalations, and so on. Mail from anyone else, duplicates, unknown tokens and ordinary mail are ignored.
 
-The check runs whenever the agent runs (every 15 seconds while the dashboard is open). The dashboard reply box keeps working either way.
+Each time the agent runs it reads Gmail **first**, so a guest who already answered is not sent a reminder, and a reply counts by when it **reached the mailbox**: one that arrived before the deadline is on time even if it is read after it. Out-of-office replies and bounces are ignored. The check runs whenever the agent runs (every 15 seconds while the dashboard is open). The dashboard reply box keeps working either way.
 
 Setup: `GMAIL_USER` (your address) and `GMAIL_APP_PASSWORD` (Google Account → Security → 2-Step Verification → App passwords). Revoke the app password any time to cut access.
 
 ## Test lab (in the dashboard)
 
-The **Test lab** tab runs 33 end-to-end scenarios (11 file-validation, 21 flow and 1 integration scenario) against the real system (real database, real Gemini reading, the same code the dashboard uses). Time is simulated, so reminder gaps and the RSVP window are skipped forward instead of waited for. For every scenario it shows each step, each check (pass or fail with expected vs actual) and every exception handled, and links to the test event's Guests, Mail threads, Host alerts and Headcount views.
+The **Test lab** tab runs 37 end-to-end scenarios (12 file-validation, 22 flow and 3 integration scenarios) against the real system (real database, real Gemini reading, the same code the dashboard uses). Time is simulated, so reminder gaps and the RSVP window are skipped forward instead of waited for. For every scenario it shows each step, each check (pass or fail with expected vs actual) and every exception handled, and links to the test event's Guests, Mail threads, Host alerts and Headcount views.
 
 * Test events are named `TEST-...`. Their emails are stored and visible in Mail threads (marked `simulated`) but not sent, so a full run does not use up Resend's 100 emails a day. A checkbox switches real delivery on.
 * Scenario groups: file validation (V), integrations (E: replies from Gmail), reminders (R), reply reading (P), seating (S), VIP handling (H), host decisions (D) and robustness (X, such as concurrent ticks and two events at once).
 * Every flow scenario also checks global rules: the caterer is never emailed, subjects start with the event ID, at most 2 reminders and 1 clarification per guest, one Final headcount, seats never exceed capacity, declined guests are never emailed again, and the exact final line format.
 * From the command line: `npx tsx --env-file=.env.local scripts/run-tests.ts` (optionally with scenario id prefixes such as `V` or `H01`).
+
+### Case scorecard
+
+At the top of the Test lab, a scorecard turns the scenarios into a score against the case: twelve requirements worth 100 points in total (rejected files, invitations, reminders and the two-hour window, declined guests, clarification, capacity, VIP priority and waitlist, VIP escalation, the exact final headcount, subjects starting with the event ID, mail only to guests and the host, and robustness). A requirement is earned only when every scenario that proves it has passed in its latest run; the card names any scenario that is failing or not yet run. The mapping is in `lib/rubric.ts` and is checked by unit tests.
 
 ### Test and demo addresses
 

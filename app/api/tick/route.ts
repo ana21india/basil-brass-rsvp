@@ -9,29 +9,33 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 120;
 
 // Safe to call as often as you like: every step is idempotent.
-// Called every minute by the timer service and every 15 seconds by an open dashboard.
-// The quick work (reminders, closing windows) happens before the response; sending
-// mail and reading Gmail replies continue in the background so the caller is never kept waiting.
+// Called every minute by a timer service (if you add one) and every 15 seconds by an open dashboard.
+//
+// Order matters:
+//  1. read guest replies from Gmail FIRST, so a guest who already answered is not sent a reminder
+//     and an answer that reached the mailbox before the deadline still counts as on time;
+//  2. then send reminders and close any window that is due;
+//  3. sending mail continues in the background so the caller is never kept waiting for it.
 async function run() {
   try {
+    let inbox: unknown = { skipped: "checked recently" };
+    if (inboxConfigured()) {
+      // At most one Gmail check every ~10 seconds, however many callers there are.
+      const last = Number((await getSetting("inbox_last_poll")) ?? 0);
+      if (Date.now() - last > 10_000) {
+        await setSetting("inbox_last_poll", String(Date.now()));
+        inbox = await pollInbox(30_000).catch((e) => ({ configured: true, checked: 0, processed: 0, skipped: 0, pending: 0, error: String(e) }));
+      }
+    }
     const base = await tick({ flush: false });
     after(async () => {
       try {
         await flushOutbox(40_000);
-        if (inboxConfigured()) {
-          // At most one Gmail check every ~10 seconds, however many callers there are.
-          const last = Number((await getSetting("inbox_last_poll")) ?? 0);
-          if (Date.now() - last > 10_000) {
-            await setSetting("inbox_last_poll", String(Date.now()));
-            const r = await pollInbox(40_000);
-            if (r.processed > 0) await flushOutbox(40_000);
-          }
-        }
       } catch (e) {
-        console.error("tick background work failed", e);
+        console.error("sending queued mail failed", e);
       }
     });
-    return NextResponse.json({ ok: true, ...base, background: "sending mail and checking Gmail replies" });
+    return NextResponse.json({ ok: true, ...base, inbox, background: "sending mail" });
   } catch (e) {
     return NextResponse.json({ ok: false, error: e instanceof Error ? e.message : "unknown" }, { status: 500 });
   }

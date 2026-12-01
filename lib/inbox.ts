@@ -52,6 +52,22 @@ export interface InboundMessage {
   to: string[];
   text: string;
   subject?: string;
+  /** When the email reached the mailbox (ms). A reply counts by this time, not by when it is read. */
+  date?: number;
+  /** Out-of-office / bounce / other automatic mail: never a guest's answer. */
+  auto?: boolean;
+}
+
+/** Out-of-office replies, bounces and other robot mail. They must never count as a guest's answer. */
+export function looksAutomatic(m: { subject?: string; from?: string; headers?: Record<string, string> }): boolean {
+  const h = m.headers ?? {};
+  const v = (k: string) => (h[k] ?? "").toLowerCase().trim();
+  if (v("auto-submitted") && v("auto-submitted") !== "no") return true;
+  if (v("x-autoreply") || v("x-autorespond") || v("x-auto-response-suppress")) return true;
+  if (["bulk", "auto_reply", "auto-reply", "junk", "list"].includes(v("precedence"))) return true;
+  if (/^\s*(automatic reply|auto[- ]?reply|autoreply|out of (the )?office|away from (my )?(desk|office)|undeliverable|delivery status notification|mail delivery (failed|subsystem)|returned mail|failure notice)/i.test(m.subject ?? "")) return true;
+  if (/(mailer-daemon|postmaster)@/i.test(m.from ?? "")) return true;
+  return false;
 }
 
 /** "Re: ...", "RE: ...", "Aw: ..." : a reply, as opposed to mail the app itself sent. */
@@ -60,7 +76,7 @@ export const isReplySubject = (s: string) => /^\s*(re|aw|sv)\s*:/i.test(s);
 export const subjectEventIds = (s: string): string[] => [...s.matchAll(/\[([^\]\s]+)\]/g)].map((m) => m[1]);
 
 export type InboundOutcome =
-  | "processed" | "duplicate" | "ignored_sender" | "unknown_token" | "no_token" | "empty" | "rejected";
+  | "processed" | "duplicate" | "ignored_sender" | "unknown_token" | "no_token" | "empty" | "rejected" | "auto_reply";
 
 const STALE_MS = 2 * 60_000;
 
@@ -124,6 +140,9 @@ export async function handleInboundMessage(m: InboundMessage, ownAddress: string
   }
   const g = guest!;
 
+  // Out-of-office replies and bounces are not answers.
+  if (m.auto) return done("auto_reply", m.subject ?? "");
+
   // The reply must come from the guest's own address on file (or from you, for testing).
   // Anyone else mailing the hidden address is ignored.
   const from = m.from.trim().toLowerCase();
@@ -132,7 +151,7 @@ export async function handleInboundMessage(m: InboundMessage, ownAddress: string
   const text = extractReplyText(m.text);
   if (!text) return done("empty");
   try {
-    await processReply(g.event_id, g.guest_id, text, { via: "email" });
+    await processReply(g.event_id, g.guest_id, text, { via: "email", receivedAt: m.date });
     return done("processed", `${g.event_id}/${g.guest_id}`);
   } catch (e) {
     if (e instanceof ReplyError) return done("rejected", e.message);
@@ -198,7 +217,16 @@ async function collect(user: string): Promise<{ messages: InboundMessage[]; erro
         const delivered = p.headers.get("delivered-to");
         if (typeof delivered === "string") addrs.push(delivered);
         else if (Array.isArray(delivered)) for (const d of delivered) if (typeof d === "string") addrs.push(d);
-        out.push({ messageId: p.messageId || m.messageId || `seq-${m.seq}`, from: p.from?.value?.[0]?.address || "", to: addrs, text: p.text || "", subject: p.subject || "" });
+        const hdr: Record<string, string> = {};
+        for (const k of ["auto-submitted", "x-autoreply", "x-autorespond", "x-auto-response-suppress", "precedence"]) {
+          const val = p.headers.get(k);
+          if (typeof val === "string") hdr[k] = val;
+        }
+        const fromAddr = p.from?.value?.[0]?.address || "";
+        out.push({
+          messageId: p.messageId || m.messageId || `seq-${m.seq}`, from: fromAddr, to: addrs, text: p.text || "", subject: p.subject || "",
+          date: p.date?.getTime(), auto: looksAutomatic({ subject: p.subject, from: fromAddr, headers: hdr }),
+        });
       }
     } finally {
       lock.release();
