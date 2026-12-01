@@ -87,7 +87,7 @@ export default function Page() {
         {tab !== "Upload" && tab !== "Errors" && tab !== "Events" && tab !== "Test lab" && events.length > 0 && (
           <div className="row" style={{ marginBottom: 12 }}>
             <label className="muted">Event</label>
-            <select value={eventId} onChange={(e) => setEventId(e.target.value)}>
+            <select aria-label="Event" value={eventId} onChange={(e) => setEventId(e.target.value)}>
               {events.map((e) => (
                 <option key={e.event.event_id} value={e.event.event_id}>
                   {e.event.event_id} · {e.event.event_name}
@@ -221,12 +221,12 @@ function UploadTab({ onDone, onWatch }: { onDone: () => void; onWatch: (id: stri
         </div>
         <div className="row" style={{ marginTop: 10 }}>
           <span className="muted">No file handy? Try a sample:</span>
-          <select value={pick} disabled={busy} onChange={(e) => setPick(e.target.value)}>
+          <select aria-label="Sample file" value={pick} disabled={busy} onChange={(e) => setPick(e.target.value)}>
             <option value="">Choose a sample file…</option>
             {SAMPLES.map(([f, d]) => <option key={f} value={f}>{f.replace(".xlsx", "")} — {d}</option>)}
           </select>
           <button className="btn" disabled={busy || !pick} onClick={() => runSample(pick)}>Run sample</button>
-          {pick ? <a className="btn ghost" href={`/api/samples/${pick}`} download>Download</a> : <span className="btn ghost" style={{ opacity: 0.5, cursor: "default" }}>Download</span>}
+          {pick ? <a className="btn ghost" href={`/api/samples/${pick}`} download>Download</a> : <button className="btn ghost" disabled>Download</button>}
         </div>
         {res && res.ok && (
           <div className="okbox">
@@ -258,7 +258,7 @@ function EventsTab({ events, now, onChange, onOpen, integrations }: { events: Ev
   return (
     <>
     <Integrations i={integrations} />
-    <div className="grid" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(420px, 1fr))" }}>
+    <div className="grid" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(min(420px, 100%), 1fr))" }}>
       {events.map((e) => {
         const left = e.event.close_at - now;
         const pct = Math.min(100, Math.round((e.seatsUsed / e.event.capacity) * 100));
@@ -297,7 +297,7 @@ function GuestsTab({ ev, now }: { ev: EventView | null; now: number }) {
   if (!ev) return <div className="card muted">No event selected.</div>;
   const pillFor = (s: string) => (s.startsWith("ATTENDING") ? "ATTENDING" : s.startsWith("WAITLISTED") ? "WAITLISTED" : s.startsWith("DECLINED") ? "DECLINED" : "");
   return (
-    <div className="card tblwrap">
+    <div className="card tblwrap" tabIndex={0} role="region" aria-label="Scrollable table">
       <table>
         <thead><tr><th>ID</th><th>Name</th><th>VIP</th><th>Status</th><th>Plus-ones</th><th>Seats</th><th>Dietary</th><th>Reminders</th><th>Last reply</th><th>Emails</th><th>Next step</th></tr></thead>
         <tbody>

@@ -123,7 +123,7 @@ export default function TestLab({ onOpen }: { onOpen: (eventId: string, tab: Ope
       </div>
 
       {data?.rubric && (
-        <div className="card tblwrap">
+        <div className="card tblwrap" tabIndex={0} role="region" aria-label="Scrollable table">
           <div className="row" style={{ justifyContent: "space-between" }}>
             <div>
               <div className="muted">Case score: each requirement of the case, earned only when every scenario that proves it has passed</div>
@@ -191,7 +191,7 @@ export default function TestLab({ onOpen }: { onOpen: (eventId: string, tab: Ope
 
       <div className="row" style={{ margin: "6px 0 10px" }}>
         <span className="muted">Show:</span>
-        <select value={filter} onChange={(e) => setFilter(e.target.value as "all" | "problems")}>
+        <select aria-label="Show scenarios" value={filter} onChange={(e) => setFilter(e.target.value as "all" | "problems")}>
           <option value="all">All scenarios</option>
           <option value="problems">Only failed or errors</option>
         </select>
@@ -201,7 +201,7 @@ export default function TestLab({ onOpen }: { onOpen: (eventId: string, tab: Ope
         const list = scenarios.filter((s) => s.category === cat && (filter === "all" || (runs[s.id] && runs[s.id].status !== "passed")));
         if (!list.length) return null;
         return (
-          <div className="card tblwrap" key={cat}>
+          <div className="card tblwrap" tabIndex={0} role="region" aria-label="Scrollable table" key={cat}>
             <h3>{cat}</h3>
             <table>
               <thead>

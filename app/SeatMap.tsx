@@ -39,7 +39,7 @@ export default function SeatMap({
         {isFinal ? "Final seating" : "Provisional seating (decided at close)"}: <b style={{ color: "var(--ink)" }}>{filled}</b> of {capacity} seats filled.
         Seats are numbered in priority order (VIP parties first, then reply order); this is not a real table plan. Click a seat to open that guest's thread.
       </div>
-      <div style={{ overflowX: "auto" }}>
+      <div className="scrollbox" style={{ overflowX: "auto" }} tabIndex={0} role="region" aria-label="Seat map drawing">
         <svg viewBox={`0 0 ${geo.width} ${geo.height}`} style={{ width: "100%", maxWidth: Math.max(geo.width, 520), minWidth: Math.min(geo.width, 520), display: "block", margin: "0 auto" }} role="group" aria-label={`Seat map, ${filled} of ${capacity} seats filled`}>
           {tbl ? (
             <>

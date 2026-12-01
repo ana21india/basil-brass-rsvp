@@ -167,6 +167,20 @@ export class Ctx {
   }
 }
 
+/** Move an event's clock forward (as if time had passed) and let the agent act. Test events only. */
+export async function advanceClock(eventId: string, minutes: number) {
+  const ms = minutes * MIN;
+  await q(`UPDATE events SET started_at=started_at-$2, close_at=close_at-$2 WHERE event_id=$1 AND status='running'`, [eventId, ms]);
+  await q(`UPDATE guests SET last_chase_at=last_chase_at-$2, reminder1_at=reminder1_at-$2, last_reply_at=last_reply_at-$2, clear_at=clear_at-$2 WHERE event_id=$1`, [eventId, ms]);
+  return tick({ flush: false, only: [eventId] });
+}
+
+/** End the RSVP window now and let the agent close the event. Test events only. */
+export async function closeClock(eventId: string) {
+  await q(`UPDATE events SET close_at=$2 WHERE event_id=$1 AND status='running'`, [eventId, Date.now() - 1000]);
+  return tick({ flush: false, only: [eventId] });
+}
+
 // ---------------------------------------------------------------------------
 // Rules that must hold in EVERY flow scenario
 // ---------------------------------------------------------------------------

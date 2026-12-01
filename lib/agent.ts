@@ -186,7 +186,7 @@ export async function processReply(eventId: string, guestId: string, rawText: st
     eventName: ev.event_name,
     thread: thread.map((m) => ({ direction: m.direction, subject: m.subject, body: m.body })),
     replyText: text,
-    forceFallback: eventId.startsWith("TEST-") && (await getSetting("force_fallback:" + eventId)) === "1",
+    forceFallback: eventId.startsWith("TEST-") && (process.env.E2E_OFFLINE_AI === "1" || (await getSetting("force_fallback:" + eventId)) === "1"),
   });
   await q(`UPDATE messages SET reading=$2 WHERE id=$1`, [msgId, JSON.stringify(reading)]);
   await updateGuest(eventId, guestId, { replied: true, last_reply_at: now });
@@ -342,7 +342,7 @@ export async function tick(opts: { flush?: boolean; only?: string[] } = {}) {
   const now = Date.now();
   const events = opts.only
     ? await q<EventRow>(`SELECT * FROM events WHERE status='running' AND event_id = ANY($1)`, [opts.only])
-    : await q<EventRow>(`SELECT * FROM events WHERE status='running'`);
+    : await q<EventRow>(`SELECT * FROM events WHERE status='running' AND (NOT $1::boolean OR event_id LIKE 'TEST-%')`, [process.env.E2E_TEST_EVENTS_ONLY === "1"]);
   let reminders = 0;
   let closed = 0;
   for (const ev of events) {

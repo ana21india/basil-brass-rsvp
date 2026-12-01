@@ -117,6 +117,21 @@ The **Test lab** tab runs 37 end-to-end scenarios (12 file-validation, 22 flow a
 * Every flow scenario also checks global rules: the caterer is never emailed, subjects start with the event ID, at most 2 reminders and 1 clarification per guest, one Final headcount, seats never exceed capacity, declined guests are never emailed again, and the exact final line format.
 * From the command line: `npx tsx --env-file=.env.local scripts/run-tests.ts` (optionally with scenario id prefixes such as `V` or `H01`).
 
+### Browser tests (Playwright)
+
+`npm run e2e` drives the real dashboard in your installed Chrome (no browser download): upload, replies typed as guests, closing the window, the exact final headcount, the seat map, VIP escalation and the attention panel, clarification, stop-contact, late replies, over-4 parties, rejected files, keyboard-only use, a 390px phone layout, and accessibility (axe, WCAG 2 A/AA, serious and critical issues, light and dark theme). 23 tests.
+
+They run against a local copy of the app, and are safe by construction:
+
+* Gmail, Resend and Gemini are switched off for that server, and replies are read by the keyword reader.
+* Only `TEST-` events are used. In this mode the agent and the mail sender ignore every other event, so your real events cannot be touched and nothing is emailed.
+* A test-only route moves a test event's clock forward so no test waits for real minutes. It answers 404 unless `ENABLE_TEST_ROUTES=1` (set only by the Playwright config) and it only accepts `TEST-` event ids.
+* Each spec deletes the events it created.
+
+`npm run e2e:deployed` runs six read-only checks against the live site (no login wall, data loads, a rejected file, samples, the scorecard, and that the test route is off in production). Use `BASE_URL=... npm run e2e:deployed` for another address.
+
+Test-only switches (never set these in production): `ENABLE_TEST_ROUTES=1`, `E2E_OFFLINE_AI=1`, `E2E_TEST_EVENTS_ONLY=1`.
+
 ### Case scorecard
 
 At the top of the Test lab, a scorecard turns the scenarios into a score against the case: twelve requirements worth 100 points in total (rejected files, invitations, reminders and the two-hour window, declined guests, clarification, capacity, VIP priority and waitlist, VIP escalation, the exact final headcount, subjects starting with the event ID, mail only to guests and the host, and robustness). A requirement is earned only when every scenario that proves it has passed in its latest run; the card names any scenario that is failing or not yet run. The mapping is in `lib/rubric.ts` and is checked by unit tests.

@@ -126,11 +126,11 @@ export async function flushOutbox(budgetMs = 45_000): Promise<{ sent: number; fa
     // Host mail first, then oldest first; skip mail that is waiting out a retry delay.
     const rows = await q<MessageRow>(
       `UPDATE messages SET delivery='sending'
-       WHERE id = (SELECT id FROM messages WHERE direction='out' AND delivery='queued' AND (next_try IS NULL OR next_try <= $1)
+       WHERE id = (SELECT id FROM messages WHERE direction='out' AND delivery='queued' AND (next_try IS NULL OR next_try <= $1) AND (NOT $2::boolean OR event_id LIKE 'TEST-%')
                    ORDER BY (guest_id IS NULL) DESC, id ASC LIMIT 1)
          AND delivery='queued'
        RETURNING *`,
-      [Date.now()],
+      [Date.now(), process.env.E2E_TEST_EVENTS_ONLY === "1"],
     );
     if (rows.length === 0) break;
     const m = rows[0];

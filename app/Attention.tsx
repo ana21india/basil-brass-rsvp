@@ -34,8 +34,9 @@ export default function Attention({
 }) {
   const [msg, setMsg] = useState<Record<number, string>>({});
   const [busy, setBusy] = useState<number | null>(null);
+  const [withTests, setWithTests] = useState(false);
   const vips = vipKeys(events);
-  const real = alerts.filter((a) => !isTestAlert(a));
+  const real = alerts.filter((a) => withTests || !isTestAlert(a));
   const decisions = real
     .filter(isOpenDecision)
     .sort((a, b) => Number(alertIsVip(b, vips)) - Number(alertIsVip(a, vips)) || b.created_at - a.created_at);
@@ -61,8 +62,12 @@ export default function Attention({
           <span className={"pill " + (decisions.length ? "bad" : "ok")}>{decisions.length}</span>
         </div>
         <p className="muted" style={{ margin: "4px 0 8px" }}>
-          Host decisions across all events, VIPs first. Test-lab events are left out.
+          Host decisions across all events, VIPs first.
         </p>
+        <label className="muted" style={{ display: "flex", gap: 6, alignItems: "center", marginBottom: 8 }}>
+          <input type="checkbox" checked={withTests} onChange={(e) => setWithTests(e.target.checked)} />
+          Include Test-lab events
+        </label>
         {decisions.length === 0 && <div className="muted">Nothing is waiting on you right now.</div>}
         {decisions.map((a) => {
           const vip = alertIsVip(a, vips);
