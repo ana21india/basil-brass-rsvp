@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { buildState } from "@/lib/state";
 import TestLab from "./TestLab";
+import { SAMPLE_LIST } from "@/lib/sampleList";
 
 type State = Awaited<ReturnType<typeof buildState>>;
 type EventView = State["events"][number];
@@ -12,17 +13,7 @@ type Alert = State["alerts"][number];
 const TABS = ["Upload", "Events", "Guests", "Mail threads", "Host alerts", "Headcount", "Errors", "Test lab"] as const;
 type Tab = (typeof TABS)[number];
 
-const SAMPLES = [
-  ["sample_valid_dinner.xlsx", "Valid: 12 guests, 2 VIPs, capacity 14"],
-  ["sample_waitlist_demo.xlsx", "Small venue (capacity 6): shows waitlisting"],
-  ["sample_vips_over_capacity.xlsx", "VIPs alone exceed capacity"],
-  ["sample_party_over_4.xlsx", "Includes guests likely to bring over 4 plus-ones"],
-  ["bad_capacity.xlsx", "Invalid: venue_capacity is text"],
-  ["bad_missing_sheet.xlsx", "Invalid: Event sheet missing"],
-  ["bad_empty_guests.xlsx", "Invalid: Guests sheet has no rows"],
-  ["bad_duplicate_emails.xlsx", "Invalid: duplicate emails and ids"],
-  ["bad_many_errors.xlsx", "Invalid: many problems at once"],
-] as const;
+const SAMPLES = SAMPLE_LIST;
 
 const fmt = (ms: number | null | undefined) =>
   ms ? new Date(ms).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: true }) : "—";

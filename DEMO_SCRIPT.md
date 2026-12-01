@@ -20,6 +20,6 @@ Use `sample_valid_dinner.xlsx` (EV-01, 12 guests, G003 and G004 are VIPs, capaci
 
 **5:00 Final headcount (45s).** When the window closes: host inbox shows `[EV-01] Final headcount` with the exact `G001 | ATTENDING | 2` lines, total, dietary counts. Headcount tab shows "Ready to send to the caterer". Type a late reply as a guest: it appears as Host decision needed; click Accept.
 
-**5:45 Bad file (30s).** Upload `bad_capacity.xlsx`: exact error `Invalid field found: venue_capacity (Event, row 2): got "asbd", expected a whole number of 1 or more`. Then `bad_many_errors.xlsx` to show all errors at once and that the app keeps running. Errors tab lists both.
+**5:45 Bad file (30s).** Upload `TC02_invalid_capacity_text.xlsx`: exact error `Invalid field found: venue_capacity (Event, row 2): got "asbd", expected a whole number of 1 or more`. Then `TC09_many_errors_at_once.xlsx` to show all errors at once and that the app keeps running. Errors tab lists both.
 
 **Tips.** Short windows make a good demo: you can edit a sample's Event sheet (gap 1, window 6). Use Delete on the Events tab to re-run a file. Resend free tier is 100 emails/day, so do not run too many large events back to back.
