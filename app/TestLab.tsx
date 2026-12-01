@@ -12,7 +12,7 @@ type Scn = { id: string; category: string; name: string; description: string };
 type Data = { scenarios: Scn[]; runs: Record<string, Run>; liveMail: boolean };
 type OpenTab = "Guests" | "Mail threads" | "Headcount" | "Host alerts";
 
-const CATS = ["Validation", "Reminders", "Replies", "Seating", "VIP", "Host decisions", "Robustness"];
+const CATS = ["Validation", "Reminders", "Replies", "Seating", "VIP", "Host decisions", "Robustness", "Integrations"];
 
 export default function TestLab({ onOpen }: { onOpen: (eventId: string, tab: OpenTab) => void }) {
   const [data, setData] = useState<Data | null>(null);

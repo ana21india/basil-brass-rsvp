@@ -102,6 +102,12 @@ export function ensureSchema(): Promise<void> {
           payload jsonb
         )`,
         `CREATE TABLE IF NOT EXISTS settings (key text PRIMARY KEY, value text NOT NULL)`,
+        `ALTER TABLE guests ADD COLUMN IF NOT EXISTS reply_token text`,
+        `ALTER TABLE guests ADD COLUMN IF NOT EXISTS calendly_status text`,
+        `ALTER TABLE guests ADD COLUMN IF NOT EXISTS calendly_note text`,
+        `ALTER TABLE guests ADD COLUMN IF NOT EXISTS calendly_uri text`,
+        `ALTER TABLE events ADD COLUMN IF NOT EXISTS event_start float8`,
+        `CREATE TABLE IF NOT EXISTS inbox_seen (message_id text PRIMARY KEY, seen_at float8 NOT NULL, outcome text)`,
         `CREATE TABLE IF NOT EXISTS test_runs (
           id serial PRIMARY KEY,
           scenario_id text NOT NULL,
@@ -148,6 +154,7 @@ export interface EventRow {
   vip_over_alerted: boolean;
   final_body: string | null;
   final_dietary: Record<string, number> | null;
+  event_start: number | null;
   warnings: string[];
 }
 
@@ -178,6 +185,10 @@ export interface GuestDb {
   vip_unclear_escalated: boolean;
   final_status: string | null;
   final_seats: number | null;
+  reply_token: string | null;
+  calendly_status: string | null;
+  calendly_note: string | null;
+  calendly_uri: string | null;
 }
 
 export interface MessageRow {

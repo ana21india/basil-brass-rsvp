@@ -16,3 +16,9 @@ export const guestEmail = (tag: string) => {
   const b = base();
   return `${b.local}+${tag.toLowerCase().replace(/[^a-z0-9]/g, "")}@${b.domain}`;
 };
+
+/** Hidden reply address for one guest: replies to it land in your own inbox and are read by the agent. */
+export const replyAddress = (token: string) => {
+  const b = base();
+  return `${b.local}+rsvp${token}@${b.domain}`;
+};

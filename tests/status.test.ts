@@ -8,13 +8,13 @@ const T0 = 1_000_000_000_000;
 const ev = (over: Partial<EventRow> = {}): EventRow => ({
   event_id: "EV-1", event_name: "Dinner", capacity: 10, host_email: "h@x.com", gap_min: 10, window_min: 60,
   status: "running", started_at: T0, close_at: T0 + 60 * MIN, closed_at: null, vip_over_alerted: false,
-  final_body: null, final_dietary: null, warnings: [], ...over,
+  final_body: null, final_dietary: null, event_start: null, warnings: [], ...over,
 });
 const guest = (over: Partial<GuestDb> = {}): GuestDb => ({
   event_id: "EV-1", guest_id: "G001", ord: 0, name: "A", email: "a@x.com", vip: false, answer: "none", stopped: false,
   replied: false, plus_ones: 0, plus_basis: null, dietary_own: null, dietary_pp: null, needs_host: false, host_declined: false,
   clear_at: null, last_reply_at: null, reminders_sent: 0, reminder1_at: null, last_chase_at: T0, clarification_sent: false,
-  vip_silence_alerted: false, vip_noreply_escalated: false, vip_unclear_escalated: false, final_status: null, final_seats: null, ...over,
+  vip_silence_alerted: false, vip_noreply_escalated: false, vip_unclear_escalated: false, final_status: null, final_seats: null, reply_token: null, calendly_status: null, calendly_note: null, calendly_uri: null, ...over,
 });
 let id = 0;
 const msg = (kind: string, delivery = "sent", guest_id: string | null = "G001"): MessageRow => ({

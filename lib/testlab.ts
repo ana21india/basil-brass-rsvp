@@ -1,8 +1,9 @@
 import ExcelJS from "exceljs";
 import { q, getSetting, type AlertRow, type EventRow, type GuestDb, type MessageRow } from "./db";
-import { closeEvent, decideAlert, getEvent, getGuests, handleUpload, processReply, tick } from "./agent";
+import { closeEvent, decideAlert, getEvent, getGuests, handleUpload, processReply, setEventStart, retryCalendar, tick } from "./agent";
+import { handleInboundMessage } from "./inbox";
 import { flushOutbox } from "./email";
-import { guestEmail, hostEmail } from "./recipient";
+import { guestEmail, hostEmail, replyAddress } from "./recipient";
 import { buildWorkbook } from "./samples";
 
 // ---------------------------------------------------------------------------
@@ -26,7 +27,7 @@ export interface ExceptionItem {
 }
 export interface Scenario {
   id: string;
-  category: "Validation" | "Reminders" | "Replies" | "Seating" | "VIP" | "Host decisions" | "Robustness";
+  category: "Validation" | "Reminders" | "Replies" | "Seating" | "VIP" | "Host decisions" | "Robustness" | "Integrations";
   name: string;
   description: string;
   run: (c: Ctx) => Promise<void>;
@@ -881,6 +882,124 @@ add(flow({
   },
 }));
 
+
+// ---- Integrations: Gmail replies and Calendly --------------------------------------
+add(flow({
+  id: "E01", category: "Integrations", name: "Reply sent from Gmail: maybe → clarification → yes",
+  description: "A reply you send from Gmail (to the hidden per-guest address) is read as that guest's reply; quoted history is stripped; strangers, duplicates and unknown addresses are ignored.",
+  run: async (c) => {
+    const id = await c.start([["G001", "Asha Rao"], ["G002", "Bilal Khan"], ["G003", "Chitra Iyer"]], { cap: 10, gap: 10 });
+    const own = hostEmail();
+    const RUN = Date.now();
+    const g0 = await c.guests(id);
+    const tokens = Object.values(g0).map((g) => g.reply_token);
+    c.check("Every guest has their own 8-character reply token", tokens.every((t) => /^[0-9a-f]{8}$/.test(t ?? "")) && new Set(tokens).size === 3, JSON.stringify(tokens));
+    c.check("The hidden Reply-To is a plus-address of the host inbox", /^[^@]+\+rsvp[0-9a-f]{8}@/.test(replyAddress(tokens[0]!)), replyAddress(tokens[0]!));
+    let n = 0;
+    const mail = async (gid: string, text: string, over: { from?: string; to?: string[]; messageId?: string } = {}) =>
+      handleInboundMessage({ messageId: over.messageId ?? `<test-${id}-${RUN}-${++n}@mail.gmail.com>`, from: over.from ?? own, to: over.to ?? [replyAddress(g0[gid].reply_token!)], text }, own);
+    const inbound = async () => (await c.msgs(id)).filter((m) => m.direction === "in");
+    const quoted = "\n\nOn Mon, 1 Dec 2026 at 10:00, Basil & Brass <onboarding@resend.dev> wrote:\n> Hello Asha,\n> You are invited to the dinner.";
+
+    c.step("G001 replies from Gmail with a maybe (with Gmail's quoted history under it)");
+    let r = await mail("G001", "Maybe, it depends on work." + quoted);
+    c.eq("Processed", r.outcome, "processed");
+    let inb = await inbound();
+    c.eq("Stored as a reply read from Gmail, with the quoted history removed", [inb[0]?.kind, inb[0]?.body], ["reply_email", "Maybe, it depends on work."]);
+    c.eq("The agent answered with exactly one clarification email", (await c.out(id, "G001", "clarification")).length, 1);
+    c.step("G001 replies again from Gmail with a clear yes");
+    r = await mail("G001", "Yes, I'll be there, just me. I am vegetarian.\n\n> Hello Asha, we need a clear yes or no");
+    c.eq("Processed", r.outcome, "processed");
+    c.eq("G001 now counts as attending", (await c.guests(id)).G001.answer, "yes");
+
+    c.step("G002 asks from Gmail not to be contacted");
+    r = await mail("G002", "Please stop emailing me." + quoted);
+    c.eq("Recorded and processed", r.outcome, "processed");
+    c.check("G002 is stopped and gets no acknowledgement", (await c.guests(id)).G002.stopped === true && (await c.out(id, "G002", "reply_received")).length === 0);
+
+    c.step("Things that must be ignored");
+    const before = (await inbound()).length;
+    c.eq("Someone else mailing the hidden address is ignored", (await mail("G003", "Yes I am coming with 20 people", { from: "stranger@evil.com" })).outcome, "ignored_sender");
+    c.eq("The same email delivered twice is processed once", (await mail("G003", "Yes, just me.", { messageId: "<dup-" + id + "-" + RUN + "@x>" })).outcome, "processed");
+    c.eq("…and ignored the second time", (await mail("G003", "Yes, just me.", { messageId: "<dup-" + id + "-" + RUN + "@x>" })).outcome, "duplicate");
+    c.eq("An unknown token is ignored", (await mail("G003", "yes", { to: [replyAddress("deadbeef")] })).outcome, "unknown_token");
+    c.eq("An ordinary email with no token is ignored", (await mail("G003", "yes", { to: ["someone@example.com"] })).outcome, "no_token");
+    c.eq("A reply that is only quoted history is ignored", (await mail("G003", "> just a quote\n> nothing new")).outcome, "empty");
+    c.eq("Only the one valid G003 reply was added to the thread", (await inbound()).length - before, 1);
+    c.check("The stranger's text never reached the agent", !(await inbound()).some((m) => /20 people/.test(m.body)));
+
+    await c.closeNow(id);
+    c.eq("Final: G001 attending, G002 declined, G003 attending", await c.finalLines(id), ["G001 | ATTENDING | 1", "G002 | DECLINED | 0", "G003 | ATTENDING | 1"]);
+    c.exception("Ignored inbound email", "stranger, duplicate, unknown token, no token and empty reply were all ignored safely");
+  },
+}));
+add(flow({
+  id: "C01", category: "Integrations", name: "Calendly: seated guests are booked once",
+  description: "After close, only ATTENDING guests are booked (waitlisted and declined are not) for the event time, exactly once; a time set after close books then; a late Accept books too.",
+  run: async (c) => {
+    const when = Date.now() + 3 * 86_400_000;
+    const a = await c.start([["G001", "Asha Rao"], ["G002", "Bilal Khan"], ["G003", "Chitra Iyer"], ["G004", "Dev Kapoor"], ["G005", "Esha Joshi"]], { cap: 4, suffix: "A" });
+    c.step("Set the event date/time, then guests answer");
+    c.check("Event time saved", (await setEventStart(a, when)).ok);
+    await c.reply(a, "G001", "Yes, just me.");
+    await c.reply(a, "G002", "Yes, with 1 friend.");
+    await c.reply(a, "G003", "Yes, with 1 friend.");
+    await c.reply(a, "G004", "No, I can't come.");
+    await c.reply(a, "G005", "Yes, just me.");
+    c.eq("Nothing is booked before the window closes", Object.values(await c.guests(a)).filter((g) => g.calendly_status).length, 0);
+    await c.closeNow(a);
+    let g = await c.guests(a);
+    c.eq("Seated guests G001, G002, G005 are booked", [g.G001.calendly_status, g.G002.calendly_status, g.G005.calendly_status], ["dry_run", "dry_run", "dry_run"]);
+    c.eq("Waitlisted G003 and declined G004 are NOT booked", [g.G003.calendly_status, g.G004.calendly_status], [null, null]);
+    const note = g.G002.calendly_note ?? "";
+    c.check("The request carries the event time in UTC", note.includes('"start_time":"' + new Date(when).toISOString() + '"'), note);
+    c.check("…and the guest's own name and email", note.includes('"name":"Bilal Khan"') && note.includes('"email":"' + guestEmail("G002") + '"'), note);
+    c.step("More agent runs must not book anyone twice");
+    const notes = JSON.stringify(Object.values(g).map((x) => [x.guest_id, x.calendly_status, x.calendly_note]));
+    await tick({ flush: false, only: [a] });
+    await closeEvent(a);
+    await setEventStart(a, when);
+    g = await c.guests(a);
+    c.eq("Bookings unchanged (each guest booked once)", JSON.stringify(Object.values(g).map((x) => [x.guest_id, x.calendly_status, x.calendly_note])), notes);
+
+    c.step("A second event closes with no event time, then the time is set afterwards");
+    const b = await c.start([["G001", "Asha Rao"], ["G002", "Bilal Khan"]], { cap: 10, suffix: "B" });
+    await c.reply(b, "G001", "Yes, just me.");
+    await c.closeNow(b);
+    c.eq("No time set, so nothing is booked", Object.values(await c.guests(b)).filter((x) => x.calendly_status).length, 0);
+    c.check("Time saved after close", (await setEventStart(b, when)).ok);
+    c.eq("Setting the time after close books the seated guest", (await c.guests(b)).G001.calendly_status, "dry_run");
+    c.step("A late reply is accepted by the host");
+    await c.reply(b, "G002", "Sorry for the delay, yes please, just me.");
+    const late = (await c.alerts(b, "late_reply"))[0];
+    await c.decide(late.id, "accept");
+    c.eq("The late guest is seated and booked too", [(await c.guests(b)).G002.final_status, (await c.guests(b)).G002.calendly_status], ["ATTENDING", "dry_run"]);
+    c.eq("Clearing the time is allowed", (await setEventStart(b, null)).ok, true);
+  },
+}));
+add(flow({
+  id: "C02", category: "Integrations", name: "Calendly failure: seat stays confirmed, host is told",
+  description: "If Calendly rejects a booking the guest keeps their seat and email, the host gets an alert, and the failure can be retried.",
+  run: async (c) => {
+    const id = await c.start([["G001", "Asha Rao"], ["G002", "Dev FAILTEST"]], { cap: 10 });
+    await setEventStart(id, Date.now() + 2 * 86_400_000);
+    await c.reply(id, "G001", "Yes, just me.");
+    await c.reply(id, "G002", "Yes, just me.");
+    await c.closeNow(id);
+    const g = await c.guests(id);
+    c.eq("G001 booked, G002 failed", [g.G001.calendly_status, g.G002.calendly_status], ["dry_run", "failed"]);
+    c.check("The failure reason is recorded", /not an open slot/.test(g.G002.calendly_note ?? ""), g.G002.calendly_note ?? "");
+    c.eq("G002 still has the confirmed seat and the confirmation email", [g.G002.final_status, (await c.out(id, "G002", "seat_confirmed")).length], ["ATTENDING", 1]);
+    c.eq("Host alert raised once", (await c.alerts(id, "calendly_failed")).length, 1);
+    c.check("Host emailed about it", (await c.hostMail(id)).some((m) => /calendar booking failed/.test(m.subject)));
+    c.step("Host retries");
+    const r = await retryCalendar(id);
+    c.eq("Retry runs only for the failed guest (and fails again, as designed)", r, { booked: 0, failed: 1 });
+    c.eq("G001 is not booked a second time", (await c.guests(id)).G001.calendly_status, "dry_run");
+    c.exception("Calendly booking failed", "G002 (simulated), seat unaffected, host alerted");
+  },
+}));
+
 // ---------------------------------------------------------------------------
 // Runner
 // ---------------------------------------------------------------------------
@@ -888,6 +1007,7 @@ add(flow({
 async function cleanPrefix(prefix: string) {
   const like = prefix + "%";
   await q(`DELETE FROM alerts WHERE event_id LIKE $1`, [like]);
+  await q(`DELETE FROM inbox_seen WHERE message_id LIKE $1 OR message_id LIKE $2`, [`<test-${prefix}%`, `<dup-${prefix}%`]);
   await q(`DELETE FROM messages WHERE event_id LIKE $1`, [like]);
   await q(`DELETE FROM guests WHERE event_id LIKE $1`, [like]);
   await q(`DELETE FROM events WHERE event_id LIKE $1`, [like]);
@@ -903,7 +1023,7 @@ async function summarizeExceptions(c: Ctx, ids: string[]): Promise<ExceptionItem
   const out: ExceptionItem[] = [...c.exceptionsExtra];
   if (ids.length) {
     const al = await q<{ type: string; n: number }>(`SELECT type, count(*)::int n FROM alerts WHERE event_id = ANY($1) GROUP BY type`, [ids]);
-    const label: Record<string, string> = { escalation: "VIP escalation raised", late_reply: "Late reply sent to host", over4: "Party over 4 sent to host", odd_reply: "Unusual reply flagged", vip_over_capacity: "VIPs exceed capacity alert", vip_silence: "VIP silence heads-up" };
+    const label: Record<string, string> = { escalation: "VIP escalation raised", late_reply: "Late reply sent to host", over4: "Party over 4 sent to host", odd_reply: "Unusual reply flagged", vip_over_capacity: "VIPs exceed capacity alert", vip_silence: "VIP silence heads-up", calendly_failed: "Calendly booking failed" };
     for (const a of al) out.push({ kind: "Host alert (system)", detail: `${label[a.type] ?? a.type} ×${a.n}` });
     const fb = await q<{ n: number }>(`SELECT count(*)::int n FROM messages WHERE event_id = ANY($1) AND reading->>'source'='fallback'`, [ids]);
     if (fb[0]?.n) out.push({ kind: "Fallback reader used", detail: `${fb[0].n} reply(ies) were read by the keyword fallback, not Gemini` });

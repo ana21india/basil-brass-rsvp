@@ -1,5 +1,6 @@
 import { Resend } from "resend";
 import { q, getSetting, type MessageRow } from "./db";
+import { replyAddress } from "./recipient";
 
 export interface OutMail {
   event_id: string;
@@ -70,12 +71,15 @@ export async function flushOutbox(budgetMs = 45_000): Promise<{ sent: number; fa
     }
     try {
       resend ??= new Resend(key);
-      const header = `[MOCK MODE] Intended recipient: ${m.to_addr}\n[Event ${m.event_id}${m.guest_id ? " | guest " + m.guest_id : " | host"} | ${m.kind}]\n------------------------------\n\n`;
+      const tok = m.guest_id ? (await q<{ reply_token: string | null }>(`SELECT reply_token FROM guests WHERE event_id=$1 AND guest_id=$2`, [m.event_id, m.guest_id]))[0]?.reply_token : null;
+      const replyTo = tok ? replyAddress(tok) : undefined;
+      const header = `[MOCK MODE] Intended recipient: ${m.to_addr}${replyTo ? "\n[Hit Reply to answer as this guest: the agent reads replies sent to " + replyTo + "]" : ""}\n[Event ${m.event_id}${m.guest_id ? " | guest " + m.guest_id : " | host"} | ${m.kind}]\n------------------------------\n\n`;
       const { error } = await resend.emails.send({
         from: process.env.RESEND_FROM || "Basil & Brass <onboarding@resend.dev>",
         to: [mock],
         subject: m.subject,
         text: header + m.body,
+        ...(replyTo ? { replyTo } : {}),
       });
       if (error) throw new Error(error.message);
       await q(`UPDATE messages SET delivery='sent', delivery_note=$2 WHERE id=$1`, [m.id, `delivered to ${mock} (mock)`]);

@@ -1,4 +1,6 @@
-import { q, type AlertRow, type EventRow, type GuestDb, type MessageRow } from "./db";
+import { q, getSetting, type AlertRow, type EventRow, type GuestDb, type MessageRow } from "./db";
+import { createBooking } from "./calendly";
+import { randomBytes } from "node:crypto";
 import { enqueue, flushOutbox } from "./email";
 import { readReply, groupDietary, draftClarification } from "./ai";
 import { parseAndValidate } from "./core/readWorkbook";
@@ -136,8 +138,8 @@ export async function handleUpload(buf: Buffer, filename: string): Promise<Uploa
   let ord = 0;
   for (const g of result.guests) {
     await q(
-      `INSERT INTO guests (event_id,guest_id,ord,name,email,vip,last_chase_at) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-      [e.event_id, g.guest_id, ord++, g.name, g.email, g.vip, now],
+      `INSERT INTO guests (event_id,guest_id,ord,name,email,vip,last_chase_at,reply_token) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+      [e.event_id, g.guest_id, ord++, g.name, g.email, g.vip, now, randomBytes(4).toString("hex")],
     );
     const m = T.invitation({ event_id: e.event_id, event_name: e.event_name }, g, closeMs);
     await enqueue({ event_id: e.event_id, guest_id: g.guest_id, kind: "invitation", to: g.email, ...m });
@@ -154,7 +156,7 @@ export async function handleUpload(buf: Buffer, filename: string): Promise<Uploa
 
 export class ReplyError extends Error {}
 
-export async function processReply(eventId: string, guestId: string, rawText: string) {
+export async function processReply(eventId: string, guestId: string, rawText: string, opts: { via?: "email" } = {}) {
   const text = rawText.trim();
   if (!text) throw new ReplyError("The reply is empty.");
   let ev = await getEvent(eventId);
@@ -172,8 +174,8 @@ export async function processReply(eventId: string, guestId: string, rawText: st
   const now = Date.now();
   const inserted = await q<{ id: number }>(
     `INSERT INTO messages (event_id,guest_id,direction,kind,from_addr,to_addr,subject,body,created_at,delivery)
-     VALUES ($1,$2,'in','reply',$3,$4,$5,$6,$7,'received') RETURNING id`,
-    [eventId, guestId, guest.email, "Basil & Brass", "Re: " + (lastOut?.subject ?? `[${eventId}] RSVP`), text, now],
+     VALUES ($1,$2,'in',$8,$3,$4,$5,$6,$7,'received') RETURNING id`,
+    [eventId, guestId, guest.email, "Basil & Brass", "Re: " + (lastOut?.subject ?? `[${eventId}] RSVP`), text, now, opts.via === "email" ? "reply_email" : "reply"],
   );
   const msgId = inserted[0].id;
 
@@ -427,6 +429,7 @@ export async function closeEvent(eventId: string): Promise<boolean> {
       await enqueue({ event_id: eventId, guest_id: g.guest_id, kind: "waitlist_notice", to: g.email, ...T.waitlistNotice(evT(ev), guT(g), { partySize: 1 + g.plus_ones, heldForHost: g.needs_host }) });
     }
   }
+  await bookSeated(eventId);
   return true;
 }
 
@@ -496,6 +499,7 @@ async function placeAfterClose(ev: EventRow, guestId: string): Promise<string> {
   if (party <= free) {
     await updateGuest(ev.event_id, guestId, { final_status: "ATTENDING", final_seats: party });
     await enqueue({ event_id: ev.event_id, guest_id: guestId, kind: "seat_confirmed", to: g.email, ...T.seatConfirmed(evT(ev), guT(g), party) });
+    await bookSeated(ev.event_id);
     return `${g.name} seated (${party} seat${party === 1 ? "" : "s"}); seat confirmation sent. No second Final headcount is sent.`;
   }
   if (g.final_status === "ATTENDING") return `${g.name} keeps the original ${g.final_seats} seat(s); the new party size (${party}) does not fit.`;
@@ -510,4 +514,60 @@ export async function deleteEvent(eventId: string) {
   await q(`DELETE FROM guests WHERE event_id=$1`, [eventId]);
   await q(`DELETE FROM events WHERE event_id=$1`, [eventId]);
   await q(`DELETE FROM upload_log WHERE event_id=$1`, [eventId]);
+}
+
+// ---------------------------------------------------------------------------
+// calendar blocks (Calendly)
+// ---------------------------------------------------------------------------
+
+/**
+ * Book every seated guest into Calendly once the event date/time is known.
+ * Safe to call repeatedly: each guest is claimed atomically and booked once.
+ * TEST events never call Calendly (unless test_live_calendly is switched on).
+ */
+export async function bookSeated(eventId: string): Promise<{ booked: number; failed: number }> {
+  const ev = await getEvent(eventId);
+  if (!ev || ev.status !== "closed" || !ev.event_start) return { booked: 0, failed: 0 };
+  const dryRun = eventId.startsWith("TEST-") && (await getSetting("test_live_calendly")) !== "1";
+  const guests = (await getGuests(eventId)).filter((g) => g.final_status === "ATTENDING" && !g.calendly_status);
+  let booked = 0;
+  let failed = 0;
+  for (const g of guests) {
+    const claimed = await q(`UPDATE guests SET calendly_status='booking' WHERE event_id=$1 AND guest_id=$2 AND calendly_status IS NULL RETURNING guest_id`, [eventId, g.guest_id]);
+    if (!claimed.length) continue;
+    const r = await createBooking({ dryRun, startMs: ev.event_start, name: g.name, email: g.email });
+    if (r.status === "not_configured") {
+      // Leave it open so it can be booked once Calendly is connected.
+      await q(`UPDATE guests SET calendly_status=NULL WHERE event_id=$1 AND guest_id=$2`, [eventId, g.guest_id]);
+      break;
+    }
+    await q(`UPDATE guests SET calendly_status=$3, calendly_note=$4, calendly_uri=$5 WHERE event_id=$1 AND guest_id=$2`, [eventId, g.guest_id, r.status, r.note.slice(0, 500), r.uri ?? null]);
+    if (r.status === "failed") {
+      failed++;
+      const detail = `Calendly could not book ${g.name} (${g.guest_id}) for ${T.fmtTime(ev.event_start)}: ${r.note}\n\nTheir seat is still confirmed by email. Fix the cause (for example, the event time must be an open slot on your Calendly event type) and use Retry calendar booking.`;
+      await raiseAlert({
+        ev, guest_id: g.guest_id, type: "calendly_failed", title: `Calendar booking failed for ${g.name} (${g.guest_id})`,
+        detail, needs_decision: false, mail: T.hostDecision(evT(ev), `calendar booking failed for ${g.name} (${g.guest_id})`, detail),
+      });
+    } else booked++;
+  }
+  return { booked, failed };
+}
+
+/** Set (or clear) the event date/time that calendar blocks are booked for. */
+export async function setEventStart(eventId: string, startMs: number | null): Promise<{ ok: boolean; message: string }> {
+  const ev = await getEvent(eventId);
+  if (!ev) return { ok: false, message: "Event not found." };
+  await q(`UPDATE events SET event_start=$2 WHERE event_id=$1`, [eventId, startMs]);
+  if (startMs && ev.status === "closed") {
+    const r = await bookSeated(eventId);
+    return { ok: true, message: `Event time saved. Calendar bookings: ${r.booked} booked, ${r.failed} failed.` };
+  }
+  return { ok: true, message: startMs ? "Event time saved. Seated guests are booked into Calendly when the window closes." : "Event time cleared." };
+}
+
+/** Try again for guests whose Calendly booking failed. */
+export async function retryCalendar(eventId: string): Promise<{ booked: number; failed: number }> {
+  await q(`UPDATE guests SET calendly_status=NULL, calendly_note=NULL WHERE event_id=$1 AND calendly_status='failed'`, [eventId]);
+  return bookSeated(eventId);
 }
