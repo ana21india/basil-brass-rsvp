@@ -56,14 +56,26 @@ export interface InboundMessage {
 export type InboundOutcome =
   | "processed" | "duplicate" | "ignored_sender" | "unknown_token" | "no_token" | "empty" | "rejected";
 
+const STALE_MS = 2 * 60_000;
+
+/**
+ * Claim a message so two polls never handle the same reply. A claim that was
+ * abandoned mid-way (timeout, crash) can be taken over after two minutes, so a
+ * reply is never silently lost.
+ */
+async function claim(messageId: string): Promise<boolean> {
+  const ins = await q(`INSERT INTO inbox_seen (message_id, seen_at, outcome) VALUES ($1,$2,'processing') ON CONFLICT (message_id) DO NOTHING RETURNING message_id`, [messageId, Date.now()]);
+  if (ins.length) return true;
+  const taken = await q(`UPDATE inbox_seen SET seen_at=$2 WHERE message_id=$1 AND outcome='processing' AND seen_at < $3 RETURNING message_id`, [messageId, Date.now(), Date.now() - STALE_MS]);
+  return taken.length > 0;
+}
+
 /** Decide what to do with one inbound email. Pure apart from the database. */
 export async function handleInboundMessage(m: InboundMessage, ownAddress: string): Promise<{ outcome: InboundOutcome; detail?: string }> {
   const token = findToken(m.to);
   if (!token) return { outcome: "no_token" };
 
-  // Claim the message id first so concurrent polls never process a reply twice.
-  const claimed = await q(`INSERT INTO inbox_seen (message_id, seen_at) VALUES ($1,$2) ON CONFLICT (message_id) DO NOTHING RETURNING message_id`, [m.messageId, Date.now()]);
-  if (claimed.length === 0) return { outcome: "duplicate" };
+  if (!(await claim(m.messageId))) return { outcome: "duplicate" };
   const done = async (outcome: InboundOutcome, detail?: string) => {
     await q(`UPDATE inbox_seen SET outcome=$2 WHERE message_id=$1`, [m.messageId, outcome + (detail ? `: ${detail}` : "")]);
     return { outcome, detail };
@@ -82,23 +94,26 @@ export async function handleInboundMessage(m: InboundMessage, ownAddress: string
     return done("processed", `${guest.event_id}/${guest.guest_id}`);
   } catch (e) {
     if (e instanceof ReplyError) return done("rejected", e.message);
+    // Unexpected failure: release the claim so the next poll retries this reply.
+    await q(`DELETE FROM inbox_seen WHERE message_id=$1`, [m.messageId]);
     throw e;
   }
 }
 
 export interface PollResult {
   configured: boolean;
+  /** Messages for guests found in the inbox and downloaded this time. */
   checked: number;
   processed: number;
   skipped: number;
+  /** Found but left for the next check (time budget used up). */
+  pending: number;
   error?: string;
 }
 
-/** Look at recent mail addressed to "+rsvp" addresses and feed new replies to the agent. */
-export async function pollInbox(): Promise<PollResult> {
-  if (!inboxConfigured()) return { configured: false, checked: 0, processed: 0, skipped: 0 };
-  const user = process.env.GMAIL_USER!.trim();
-  const res: PollResult = { configured: true, checked: 0, processed: 0, skipped: 0 };
+/** Phase 1 (quick): read the newest inbox mail and download only unhandled messages for hidden +rsvp addresses. */
+async function collect(user: string): Promise<{ messages: InboundMessage[]; error?: string }> {
+  const out: InboundMessage[] = [];
   const client = new ImapFlow({
     host: "imap.gmail.com", port: 993, secure: true,
     auth: { user, pass: process.env.GMAIL_APP_PASSWORD!.replace(/\s+/g, "") },
@@ -108,11 +123,25 @@ export async function pollInbox(): Promise<PollResult> {
     await client.connect();
     const lock = await client.getMailboxLock("INBOX");
     try {
-      const uids = (await client.search({ to: "+rsvp", since: new Date(Date.now() - 3 * 86_400_000) })) || [];
-      for (const uid of uids.slice(-30)) {
-        const msg = await client.fetchOne(String(uid), { source: true }, { uid: true });
+      // Gmail's own search cannot match a '+tag' inside an address, so we do not use it: look at the
+      // recipients of the newest inbox messages locally and open only those sent to a hidden +rsvp address.
+      const total = (client.mailbox as { exists: number }).exists;
+      const matches: { seq: number; messageId: string }[] = [];
+      if (total > 0) {
+        for await (const m of client.fetch(`${Math.max(1, total - 299)}:${total}`, { envelope: true })) {
+          const addrs = [...(m.envelope?.to ?? []), ...(m.envelope?.cc ?? [])].map((x) => x.address || "");
+          if (findToken(addrs)) matches.push({ seq: m.seq, messageId: m.envelope?.messageId || "" });
+        }
+      }
+      // Skip mail that was already handled without downloading it again.
+      const ids = matches.map((m) => m.messageId).filter(Boolean);
+      const handled = ids.length
+        ? new Set((await q<{ message_id: string }>(`SELECT message_id FROM inbox_seen WHERE message_id = ANY($1) AND outcome <> 'processing'`, [ids])).map((r) => r.message_id))
+        : new Set<string>();
+      const todo = matches.filter((m) => !m.messageId || !handled.has(m.messageId)).slice(0, 12); // oldest first
+      for (const m of todo) {
+        const msg = await client.fetchOne(String(m.seq), { source: true });
         if (!msg || !msg.source) continue;
-        res.checked++;
         const p = await simpleParser(msg.source);
         const addrs: string[] = [];
         for (const field of [p.to, p.cc]) {
@@ -121,23 +150,44 @@ export async function pollInbox(): Promise<PollResult> {
         const delivered = p.headers.get("delivered-to");
         if (typeof delivered === "string") addrs.push(delivered);
         else if (Array.isArray(delivered)) for (const d of delivered) if (typeof d === "string") addrs.push(d);
-        const r = await handleInboundMessage(
-          { messageId: p.messageId || `uid-${uid}`, from: p.from?.value?.[0]?.address || "", to: addrs, text: p.text || "" },
-          user,
-        );
-        if (r.outcome === "processed") res.processed++;
-        else res.skipped++;
+        out.push({ messageId: p.messageId || m.messageId || `seq-${m.seq}`, from: p.from?.value?.[0]?.address || "", to: addrs, text: p.text || "" });
       }
     } finally {
       lock.release();
     }
     await client.logout();
   };
+  let error: string | undefined;
   try {
-    await Promise.race([run(), new Promise((_, rej) => setTimeout(() => rej(new Error("Gmail check timed out")), 25_000))]);
+    await Promise.race([run(), new Promise((_, rej) => setTimeout(() => rej(new Error("Gmail check timed out")), 20_000))]);
   } catch (e) {
-    res.error = e instanceof Error ? e.message : String(e);
+    error = e instanceof Error ? e.message : String(e);
     try { client.close(); } catch { /* ignore */ }
+  }
+  return { messages: out, error };
+}
+
+/**
+ * Look at recent mail addressed to hidden "+rsvp" addresses and feed new replies to the agent.
+ * Phase 1 reads Gmail quickly; phase 2 handles each reply (Gemini takes a few seconds each)
+ * inside its own time budget, so a slow reply never loses the others.
+ */
+export async function pollInbox(budgetMs = 40_000): Promise<PollResult> {
+  if (!inboxConfigured()) return { configured: false, checked: 0, processed: 0, skipped: 0, pending: 0 };
+  const user = process.env.GMAIL_USER!.trim();
+  const { messages, error } = await collect(user);
+  const res: PollResult = { configured: true, checked: messages.length, processed: 0, skipped: 0, pending: 0, error };
+  const start = Date.now();
+  for (let i = 0; i < messages.length; i++) {
+    if (Date.now() - start > budgetMs) { res.pending = messages.length - i; break; }
+    try {
+      const r = await handleInboundMessage(messages[i], user);
+      if (r.outcome === "processed") res.processed++;
+      else res.skipped++;
+    } catch (e) {
+      res.error = (res.error ? res.error + "; " : "") + (e instanceof Error ? e.message : String(e));
+      res.skipped++;
+    }
   }
   return res;
 }
