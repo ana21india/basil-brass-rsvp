@@ -8,7 +8,7 @@ import { processReply, ReplyError } from "./agent";
 // How it works: every email to a guest carries a hidden Reply-To such as
 // you+rsvp1a2b3c4d@gmail.com. When you hit Reply in Gmail, the message lands in
 // your own inbox. The app looks only at messages addressed to a "+rsvp<token>"
-// address that were sent FROM your own Gmail account, finds the guest from the
+// address that came from the guest's own address on file (or from you), finds the guest from the
 // token, and treats the text as that guest's reply.
 
 export const inboxConfigured = () => !!(process.env.GMAIL_USER && process.env.GMAIL_APP_PASSWORD);
@@ -81,11 +81,13 @@ export async function handleInboundMessage(m: InboundMessage, ownAddress: string
     return { outcome, detail };
   };
 
-  // Only YOU can answer as a guest: anyone else mailing the address is ignored.
-  if (m.from.trim().toLowerCase() !== ownAddress.trim().toLowerCase()) return done("ignored_sender", m.from);
-
-  const guest = (await q<{ event_id: string; guest_id: string }>(`SELECT event_id, guest_id FROM guests WHERE reply_token=$1`, [token]))[0];
+  const guest = (await q<{ event_id: string; guest_id: string; email: string }>(`SELECT event_id, guest_id, email FROM guests WHERE reply_token=$1`, [token]))[0];
   if (!guest) return done("unknown_token", token);
+
+  // The reply must come from the guest's own address on file (or from you, for testing).
+  // Anyone else mailing the hidden address is ignored.
+  const from = m.from.trim().toLowerCase();
+  if (from !== guest.email.trim().toLowerCase() && from !== ownAddress.trim().toLowerCase()) return done("ignored_sender", m.from);
 
   const text = extractReplyText(m.text);
   if (!text) return done("empty");

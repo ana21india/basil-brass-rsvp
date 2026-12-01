@@ -103,6 +103,8 @@ export function ensureSchema(): Promise<void> {
         )`,
         `CREATE TABLE IF NOT EXISTS settings (key text PRIMARY KEY, value text NOT NULL)`,
         `ALTER TABLE guests ADD COLUMN IF NOT EXISTS reply_token text`,
+        `ALTER TABLE messages ADD COLUMN IF NOT EXISTS next_try float8`,
+        `ALTER TABLE messages ADD COLUMN IF NOT EXISTS attempts int NOT NULL DEFAULT 0`,
         `CREATE TABLE IF NOT EXISTS inbox_seen (message_id text PRIMARY KEY, seen_at float8 NOT NULL, outcome text)`,
         `CREATE TABLE IF NOT EXISTS test_runs (
           id serial PRIMARY KEY,
@@ -197,6 +199,8 @@ export interface MessageRow {
   reading: unknown;
   delivery: string;
   delivery_note: string | null;
+  next_try: number | null;
+  attempts: number;
 }
 
 export interface AlertRow {

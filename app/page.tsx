@@ -68,7 +68,7 @@ export default function Page() {
     <>
       <header className="top">
         <h1>Basil <span>&amp;</span> Brass · RSVP Agent</h1>
-        <p>Upload a guest list; the agent emails guests, chases replies, reads answers with Gemini, seats people, and sends the host a final headcount. Emails are mocked to one inbox; the Mail threads tab shows who got what.</p>
+        <p>Upload a guest list; the agent emails guests, chases replies, reads answers with Gemini, seats people, and sends the host a final headcount. Emails go out from your Gmail to each guest's real address; the Mail threads tab shows every email and reply.</p>
       </header>
       <nav className="tabs">
         {TABS.map((t) => (

@@ -36,12 +36,17 @@ Tables are created automatically on first request. No migration step.
 | `DATABASE_URL` | Neon Postgres connection string |
 | `GEMINI_API_KEY` | reads replies, groups dietary answers, drafts clarification emails |
 | `GEMINI_MODEL` | optional, default `gemini-3.8-flash` |
-| `RESEND_API_KEY` | Resend API key |
-| `RESEND_FROM` | optional, default `Basil & Brass <onboarding@resend.dev>` |
-| `MOCK_RECIPIENT` | your own email: **every** email is delivered here, with `Intended recipient:` in the body header and stored in the database |
-| `GMAIL_USER`, `GMAIL_APP_PASSWORD` | optional: read replies you send from Gmail (see below) |
+| `RESEND_API_KEY` | optional fallback only (Resend dev mode can deliver only to `MOCK_RECIPIENT`) |
+| `MOCK_RECIPIENT` | your own address: used to build the sample and test addresses (host = this address, guests = `you+g001@...`) |
+| `GMAIL_USER`, `GMAIL_APP_PASSWORD` | the Gmail account that SENDS every email and READS guest replies (Google Account → Security → 2-Step Verification → App passwords) |
 
-Without `RESEND_API_KEY` the app still works end to end: mail is stored and shown in Mail threads, just not delivered.
+
+## How mail is sent and read (live, no mock mode)
+
+* **Sending:** every email is sent from your Gmail (SMTP, app password) to the real address in the uploaded file: invitations, reminders, clarifications, acknowledgements, seat confirmations, waitlist notices, and the host's final headcount, escalations and alerts. Test events (`TEST-...`) are never sent.
+* **Retries:** a send that fails for a temporary reason (Gmail's daily limit, a network problem) stays queued and is retried with growing delays (1 min, 2, 4 ... up to 1 hour, 8 attempts) instead of being lost. A wrong password or a non-existent address is marked failed with the reason.
+* **Replies:** each guest email carries a hidden Reply-To (`you+rsvp<code>@gmail.com`). When a guest hits Reply it lands in your Gmail and the agent reads it, but only if it comes from the **guest's own address on file** (or from you, for testing). The agent answers automatically.
+* **Fully automatic:** a timer service calls `/api/tick` every minute (see below), so reminders, replies and the final email need no one at the dashboard.
 
 ## How timing works (important for Vercel)
 
@@ -49,7 +54,7 @@ Vercel's free (Hobby) plan only allows cron jobs about once a day, which is too 
 
 * `/api/tick` does all the time-based work (reminders, VIP heads-up, window close, sending queued mail). It is idempotent: every step claims its work atomically, so calling it often or concurrently never double-sends.
 * The dashboard calls it every 15 seconds while open.
-* A free external pinger (cron-job.org) calls `https://YOUR-APP/api/tick` every minute so things still fire when nobody has the page open.
+* A free timer service (cron-job.org) calls `https://YOUR-APP/api/tick` every minute so everything runs with nobody at the dashboard. This is what makes the agent hands-off.
 * Replies are also checked against the clock: a reply after the window closes triggers the close first.
 
 ## Rules as built

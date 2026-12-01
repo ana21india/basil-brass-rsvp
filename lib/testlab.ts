@@ -920,12 +920,14 @@ add(flow({
     c.step("Things that must be ignored");
     const before = (await inbound()).length;
     c.eq("Someone else mailing the hidden address is ignored", (await mail("G003", "Yes I am coming with 20 people", { from: "stranger@evil.com" })).outcome, "ignored_sender");
+    const ownAddr = guestEmail("G003");
+    c.eq("A reply from the guest's own registered address IS accepted (this is how real guests reply)", (await mail("G003", "Yes, just me.", { from: ownAddr, messageId: "<own-" + id + "-" + RUN + "@x>" })).outcome, "processed");
     c.eq("The same email delivered twice is processed once", (await mail("G003", "Yes, just me.", { messageId: "<dup-" + id + "-" + RUN + "@x>" })).outcome, "processed");
     c.eq("…and ignored the second time", (await mail("G003", "Yes, just me.", { messageId: "<dup-" + id + "-" + RUN + "@x>" })).outcome, "duplicate");
     c.eq("An unknown token is ignored", (await mail("G003", "yes", { to: [replyAddress("deadbeef")] })).outcome, "unknown_token");
     c.eq("An ordinary email with no token is ignored", (await mail("G003", "yes", { to: ["someone@example.com"] })).outcome, "no_token");
     c.eq("A reply that is only quoted history is ignored", (await mail("G003", "> just a quote\n> nothing new")).outcome, "empty");
-    c.eq("Only the one valid G003 reply was added to the thread", (await inbound()).length - before, 1);
+    c.eq("Only the two valid G003 replies (from the guest and the duplicate-test one) were added to the thread", (await inbound()).length - before, 2);
     c.check("The stranger's text never reached the agent", !(await inbound()).some((m) => /20 people/.test(m.body)));
 
     await c.closeNow(id);

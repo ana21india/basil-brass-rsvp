@@ -114,7 +114,7 @@ export default function TestLab({ onOpen }: { onOpen: (eventId: string, tab: Ope
           <button className="btn ghost danger" disabled={nRunning > 0} onClick={wipe}>Delete test events</button>
           <label className="muted" style={{ display: "flex", gap: 6, alignItems: "center" }}>
             <input type="checkbox" checked={!!data?.liveMail} onChange={(e) => setLive(e.target.checked)} />
-            Also send test emails to my Gmail for real (Resend allows 100 a day; off = stored and shown here only)
+            Also really send test emails (to the test guests' addresses). Off = stored and shown here only
           </label>
         </div>
         {err && <div className="errbox">{err}</div>}
