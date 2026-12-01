@@ -1,4 +1,4 @@
-import { q, type AlertRow, type EventRow, type GuestDb, type MessageRow } from "./db";
+import { q, getSetting, type AlertRow, type EventRow, type GuestDb, type MessageRow } from "./db";
 import { randomBytes } from "node:crypto";
 import { enqueue, flushOutbox } from "./email";
 import { readReply, groupDietary, draftClarification } from "./ai";
@@ -184,6 +184,7 @@ export async function processReply(eventId: string, guestId: string, rawText: st
     eventName: ev.event_name,
     thread: thread.map((m) => ({ direction: m.direction, subject: m.subject, body: m.body })),
     replyText: text,
+    forceFallback: eventId.startsWith("TEST-") && (await getSetting("force_fallback:" + eventId)) === "1",
   });
   await q(`UPDATE messages SET reading=$2 WHERE id=$1`, [msgId, JSON.stringify(reading)]);
   await updateGuest(eventId, guestId, { replied: true, last_reply_at: now });

@@ -236,6 +236,15 @@ describe("Guests sheet", () => {
   });
 });
 
+describe("RSVP window cap", () => {
+  it("120 minutes is allowed, 121 is not", async () => {
+    expect((await parseAndValidate(await makeXlsx({ event: ev({ 5: 120 }) }))).ok).toBe(true);
+    const r = await parseAndValidate(await makeXlsx({ event: ev({ 5: 121 }) }));
+    expect(r.ok).toBe(false);
+    expect(r.errors).toEqual(['Invalid field found: rsvp_window_minutes (Event, row 2): got "121", expected a whole number from 1 to 120 (the final headcount is due within two hours of upload)']);
+  });
+});
+
 describe("warnings that still run", () => {
   it("window shorter than gap", async () => {
     const r = await parseAndValidate(await makeXlsx({ event: ev({ 4: 10, 5: 5 }) }));

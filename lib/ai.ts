@@ -1,5 +1,6 @@
 import { normalizeReading } from "./core/reply";
 import { fallbackCategories } from "./core/dietary";
+import { fallbackRead } from "./core/fallbackReader";
 import type { ReplyReading } from "./core/types";
 
 // Gemini (Google) reads every reply, groups dietary answers and drafts the clarification email.
@@ -75,22 +76,9 @@ JSON fields:
 If the guest has already answered earlier in the thread and this reply is a follow-up (for example "yes that works" after a clarification email), use the thread to interpret it.
 Output only the JSON object.`;
 
-/** Heuristic fallback if the API is unreachable, so the app never stalls. */
+/** Keyword reader used when Gemini is unreachable, so the agent never stalls (see core/fallbackReader). */
 function heuristicReading(text: string): ReplyReading {
-  const t = text.toLowerCase();
-  let status: ReplyReading["status"] = "unclear";
-  if (/\b(stop|unsubscribe|leave me alone|do not email|don't email|remove me)\b/.test(t)) status = "stop_contact";
-  else if (/\b(can't|cannot|won't be|unable|decline|not coming|not attend|sorry)\b/.test(t) || /^\s*no\b/.test(t)) status = "no";
-  else if (/\b(maybe|might|not sure|depends|try)\b/.test(t)) status = "maybe";
-  else if (/\b(yes|yep|yeah|count me in|will be there|attending|coming|confirm)\b/.test(t)) status = "yes";
-  const m = t.match(/\+\s*(\d+)|(\d+)\s*(guests?|people|plus)/);
-  return normalizeReading({
-    status,
-    plus_ones: status === "yes" ? (m ? Number(m[1] ?? m[2]) : null) : null,
-    plus_one_basis: m ? "stated" : null,
-    needs_host_review: false,
-    reason: "Fallback keyword reader used because Gemini was unavailable; please double-check this reading.",
-  });
+  return normalizeReading(fallbackRead(text));
 }
 
 export interface ReadReplyInput {
@@ -100,9 +88,12 @@ export interface ReadReplyInput {
   /** Previous messages in the thread, oldest first. */
   thread: { direction: "out" | "in"; subject: string; body: string }[];
   replyText: string;
+  /** Skip Gemini and use the keyword reader (used by tests that simulate an outage). */
+  forceFallback?: boolean;
 }
 
 export async function readReply(input: ReadReplyInput): Promise<ReplyReading & { source: "gemini" | "fallback" }> {
+  if (input.forceFallback) return { ...heuristicReading(input.replyText), source: "fallback" };
   try {
     const thread = input.thread
       .slice(-6)

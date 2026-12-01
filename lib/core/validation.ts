@@ -17,6 +17,9 @@ const EVENT_COLS = [
   "rsvp_window_minutes",
 ] as const;
 
+/** The owner expects the final headcount within two hours of upload, so the RSVP window cannot be longer. */
+export const MAX_RSVP_WINDOW_MINUTES = 120;
+
 export const EMAIL_RE = /^[^\s@,;<>()]+@[^\s@,;<>()]+\.[^\s@,;<>()]{2,}$/;
 
 /** Header matching ignores case, spaces and underscores. */
@@ -219,6 +222,10 @@ export function validateWorkbook(raw: RawWorkbook, ctx: ValidateContext = {}): V
           nums[col] = n;
           if (n === null) {
             errors.push(err(col, "Event", rn, show(c), "a whole number of 1 or more"));
+            ok = false;
+          }
+          if (col === "rsvp_window_minutes" && n !== null && n > MAX_RSVP_WINDOW_MINUTES) {
+            errors.push(err(col, "Event", rn, show(c), `a whole number from 1 to ${MAX_RSVP_WINDOW_MINUTES} (the final headcount is due within two hours of upload)`));
             ok = false;
           }
         }

@@ -73,3 +73,15 @@ pre.mono { background: var(--card); border: 1px solid var(--line); border-radius
 .alert.vipcard { border-left-color: var(--brass); box-shadow: 0 0 0 2px var(--brass-l); }
 .alert.vipcard.pending { border-left-color: var(--red); }
 .vipwatch { border: 2px solid var(--brass); background: var(--card); }
+
+/* main column + the "Needs your attention" panel */
+main.withAside { max-width: 1500px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
+.mainCol { min-width: 0; }
+.attention { min-width: 0; }
+@media (min-width: 1180px) {
+  main.withAside { grid-template-columns: minmax(0, 1fr) 340px; }
+  .attention { position: sticky; top: 12px; max-height: calc(100vh - 24px); overflow-y: auto; }
+}
+.attn-item { border-top: 1px solid var(--line); padding: 10px 0; }
+.attn-item.vip { background: linear-gradient(90deg, var(--brass-l), transparent 70%); margin: 0 -8px; padding: 10px 8px; border-radius: 8px; }
+.attn-item .btn { padding: 5px 10px; font-size: 13px; }

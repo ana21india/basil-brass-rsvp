@@ -1,6 +1,6 @@
 import { q, type AlertRow, type EventRow, type GuestDb, type MessageRow } from "./db";
 import { toSeatingGuests } from "./agent";
-import { computeSeating } from "./core/seating";
+import { computeSeating, compareForSeating } from "./core/seating";
 import { countDietary, type DietaryPerson } from "./core/dietary";
 import { totalHeadcount } from "./core/headcount";
 import { inboxConfigured } from "./inbox";
@@ -169,6 +169,19 @@ export async function buildState() {
       }
       dietary = countDietary(people);
     }
+    // Parties in seating-priority order (VIPs first, then reply order) for the seat map.
+    const lineBy = new Map(lines.map((l) => [l.guest_id, l]));
+    const gById = new Map(gs.map((g) => [g.guest_id, g]));
+    const seatParties = toSeatingGuests(gs)
+      .sort(compareForSeating)
+      .filter((g) => lineBy.get(g.guest_id)?.status === "ATTENDING")
+      .map((g) => ({ guest_id: g.guest_id, name: g.name, vip: g.vip, seats: lineBy.get(g.guest_id)!.seats }));
+    const heldParties = lines
+      .filter((l) => l.status === "WAITLISTED")
+      .map((l) => {
+        const g = gById.get(l.guest_id)!;
+        return { guest_id: l.guest_id, name: l.name, seats: 1 + g.plus_ones, hostHold: g.needs_host };
+      });
     const pending = alerts.filter((a) => a.event_id === ev.event_id && a.needs_decision && (a.status === "pending" || a.status === "held")).length;
     const count = (s: string) => lines.filter((l) => l.status === s).length;
     const gap = ev.gap_min * MIN;
@@ -193,6 +206,7 @@ export async function buildState() {
         notDelivered: outs.filter((m) => m.delivery === "not_delivered").length,
       },
       pipeline: buildPipeline(ev, gs, outs),
+      seatmap: { capacity: ev.capacity, parties: seatParties, held: heldParties },
       lines,
       dietary,
       isFinal: ev.status === "closed",

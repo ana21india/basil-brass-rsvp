@@ -13,10 +13,12 @@ export const SAMPLE_LIST: [string, string][] = [
   ["TC10_vips_exceed_capacity.xlsx", "TC10 4 VIPs, capacity 2 → ACCEPTED with 2 warnings"],
   ["TC11_odd_headers_extra_column.xlsx", "TC11 Headers in odd case/spaces + extra column → ACCEPTED with a warning"],
   ["TC12_bad_gap_and_window.xlsx", "TC12 Gap is negative, window is zero → REJECTED, 2 errors"],
+  ["TC13_window_over_two_hours.xlsx", "TC13 RSVP window is 180 minutes → REJECTED, the window may be at most 120"],
   ["sample_valid_dinner.xlsx", "Demo: 12 guests, 2 VIPs, capacity 14 (full walkthrough)"],
   ["sample_waitlist_demo.xlsx", "Demo: capacity 6, shows waitlisting"],
   ["sample_vips_over_capacity.xlsx", "Demo: VIPs alone exceed capacity"],
   ["sample_party_over_4.xlsx", "Demo: guests who may bring over 4 plus-ones"],
+  ["sample_large_hall.xlsx", "Demo: 110 guests, 8 VIPs, capacity 120 → open-hall seat map (sends 110 emails)"],
 ];
 
 /** Expected response for each TC file (used by the index and by the unit tests). */
@@ -32,5 +34,6 @@ export const EXPECTED: Record<string, string> = {
   "TC09_many_errors_at_once.xlsx": "Rejected with exactly 7 errors listed together (3 in Guests, 4 in Event). The app keeps running.",
   "TC10_vips_exceed_capacity.xlsx": "Accepted with 2 warnings: VIPs alone exceed the capacity, and fewer than two reminder gaps fit (only one reminder will go out).",
   "TC11_odd_headers_extra_column.xlsx": "Accepted. Headers match ignoring case and spaces; a warning says the extra column “notes” is ignored.",
+  "TC13_window_over_two_hours.xlsx": "Rejected. rsvp_window_minutes (Event, row 2): got \"180\", expected a whole number from 1 to 120 (the final headcount is due within two hours of upload).",
   "TC12_bad_gap_and_window.xlsx": "Rejected, 2 errors: reminder_gap_minutes got \"-1\" and rsvp_window_minutes got \"0\", both expected a whole number of 1 or more.",
 };

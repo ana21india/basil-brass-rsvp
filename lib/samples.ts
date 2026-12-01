@@ -21,6 +21,16 @@ const guests = (n: number, vips: number[]): Row[] => [
     return [id, nm, guestEmail(id), vips.includes(i + 1) ? "Yes" : "No"] as Row;
   }),
 ];
+const FIRST = ["Aarav", "Bhavna", "Charu", "Dev", "Esha", "Farhan", "Gauri", "Harsh", "Ishita", "Jay", "Kavya", "Lakshya", "Meera", "Neil", "Ojas", "Pooja"];
+const LAST = ["Mehta", "Shah", "Nair", "Kapoor", "Joshi", "Qureshi", "Patil", "Vora", "Rao", "Deshmukh", "Menon", "Bose", "Iyer", "Sinha", "Kulkarni", "Desai"];
+/** Many guests with distinct names, for the open-hall demo. */
+const bigGuests = (n: number, vips: number[]): Row[] => [
+  GH,
+  ...Array.from({ length: n }, (_, i) => {
+    const id = "G" + String(i + 1).padStart(3, "0");
+    return [id, `${FIRST[i % 16]} ${LAST[(i * 5 + Math.floor(i / 16)) % 16]}`, guestEmail(id), vips.includes(i + 1) ? "Yes" : "No"] as Row;
+  }),
+];
 const ev = (
   id: string, name: string, cap: number | string, gap: number | string, win: number | string, host: string | null = hostEmail(),
 ): Row[] => [EH, [id, name, cap, host, gap, win]];
@@ -70,12 +80,14 @@ function spec(name: string): Spec | null {
       ];
       return { guests: g, event: e };
     }
+    case "TC13_window_over_two_hours.xlsx": return { guests: guests(4, [1]), event: ev("EV-TC13", "Long Window", 8, 5, 180) };
     case "TC12_bad_gap_and_window.xlsx": return { guests: guests(4, [1]), event: ev("EV-TC12", "Bad Timings", 8, -1, 0) };
 
     // ---- demo events --------------------------------------------------------------
     case "sample_valid_dinner.xlsx": return { guests: guests(12, [3, 4]), event: ev("EV-01", "Sharma Anniversary Dinner", 14, 2, 10) };
     case "sample_waitlist_demo.xlsx": return { guests: guests(8, [2]), event: ev("EV-02", "Chef's Table Evening", 6, 2, 10) };
     case "sample_vips_over_capacity.xlsx": return { guests: guests(6, [1, 2, 3, 4, 5]), event: ev("EV-03", "Board Dinner", 3, 2, 10) };
+    case "sample_large_hall.xlsx": return { guests: bigGuests(110, [2, 9, 17, 31, 44, 58, 73, 90]), event: ev("EV-05", "Annual Partner Gala", 120, 2, 10) };
     case "sample_party_over_4.xlsx": return { guests: guests(6, [1]), event: ev("EV-04", "Wedding Welcome Dinner", 30, 2, 10) };
     default: return null;
   }

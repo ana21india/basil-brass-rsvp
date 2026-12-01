@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { buildState } from "@/lib/state";
 import TestLab from "./TestLab";
+import SeatMap from "./SeatMap";
+import Attention, { isOpenDecision, isTestAlert } from "./Attention";
 import { SAMPLE_LIST } from "@/lib/sampleList";
 
 type State = Awaited<ReturnType<typeof buildState>>;
@@ -29,6 +31,7 @@ export default function Page() {
   const [loadErr, setLoadErr] = useState<string | null>(null);
   const [eventId, setEventId] = useState<string>("");
   const [skew, setSkew] = useState(0);
+  const [focusGuest, setFocusGuest] = useState("");
   const [, setTickN] = useState(0);
 
   const refresh = useCallback(async () => {
@@ -61,7 +64,7 @@ export default function Page() {
     if (!events.length && eventId) setEventId("");
   }, [events, eventId]);
   const cur = events.find((e) => e.event.event_id === eventId) ?? null;
-  const pendingAlerts = (state?.alerts ?? []).filter((a) => a.needs_decision && (a.status === "pending" || a.status === "held")).length;
+  const pendingAlerts = (state?.alerts ?? []).filter((a) => isOpenDecision(a) && !isTestAlert(a)).length;
   const now = Date.now() + skew;
 
   return (
@@ -78,7 +81,8 @@ export default function Page() {
           </button>
         ))}
       </nav>
-      <main>
+      <main className="withAside">
+        <div className="mainCol">
         {loadErr && <div className="errbox">Could not load data: {loadErr}</div>}
         {tab !== "Upload" && tab !== "Errors" && tab !== "Events" && tab !== "Test lab" && events.length > 0 && (
           <div className="row" style={{ marginBottom: 12 }}>
@@ -95,11 +99,18 @@ export default function Page() {
         {tab === "Upload" && <UploadTab onDone={refresh} onWatch={(id) => { setEventId(id); setTab("Events"); }} />}
         {tab === "Events" && <EventsTab integrations={state?.integrations} events={events} now={now} onChange={refresh} onOpen={(id) => { setEventId(id); setTab("Guests"); }} />}
         {tab === "Guests" && <GuestsTab ev={cur} now={now} />}
-        {tab === "Mail threads" && <ThreadsTab ev={cur} messages={state?.messages ?? []} onChange={refresh} />}
+        {tab === "Mail threads" && <ThreadsTab ev={cur} messages={state?.messages ?? []} onChange={refresh} focus={focusGuest} />}
         {tab === "Host alerts" && <AlertsTab alerts={state?.alerts ?? []} events={events} onChange={refresh} />}
-        {tab === "Headcount" && <HeadcountTab ev={cur} now={now} />}
+        {tab === "Headcount" && <HeadcountTab ev={cur} now={now} onOpenGuest={(gid) => { setFocusGuest(gid); setTab("Mail threads"); }} />}
         {tab === "Test lab" && <TestLab onOpen={(id, t) => { setEventId(id); setTab(t); }} />}
         {tab === "Errors" && <ErrorsTab uploads={state?.uploads ?? []} messages={state?.messages ?? []} />}
+        </div>
+        <Attention
+          alerts={state?.alerts ?? []}
+          events={events}
+          onChange={refresh}
+          onOpen={(eid, gid) => { setEventId(eid); setFocusGuest(gid ?? ""); setTab(gid ? "Mail threads" : "Host alerts"); }}
+        />
       </main>
     </>
   );
@@ -319,7 +330,7 @@ function GuestsTab({ ev, now }: { ev: EventView | null; now: number }) {
 }
 
 // ---------------------------------------------------------------- Threads
-function ThreadsTab({ ev, messages, onChange }: { ev: EventView | null; messages: Msg[]; onChange: () => void }) {
+function ThreadsTab({ ev, messages, onChange, focus }: { ev: EventView | null; messages: Msg[]; onChange: () => void; focus?: string }) {
   const [gid, setGid] = useState("");
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -331,6 +342,9 @@ function ThreadsTab({ ev, messages, onChange }: { ev: EventView | null; messages
   const thread = useMemo(() => messages.filter((m) => ev && m.event_id === ev.event.event_id && m.guest_id === gid), [messages, ev, gid]);
   const hostMsgs = useMemo(() => messages.filter((m) => ev && m.event_id === ev.event.event_id && m.guest_id === null), [messages, ev]);
   const [showHost, setShowHost] = useState(false);
+  useEffect(() => {
+    if (focus && ev?.guests.some((g) => g.guest_id === focus)) { setGid(focus); setShowHost(false); }
+  }, [focus, ev]);
   if (!ev) return <div className="card muted">No event selected.</div>;
   const g = guests.find((x) => x.guest_id === gid);
 
@@ -490,7 +504,7 @@ function AlertsTab({ alerts, events, onChange }: { alerts: Alert[]; events: Even
 }
 
 // ---------------------------------------------------------------- Headcount
-function HeadcountTab({ ev, now }: { ev: EventView | null; now: number }) {
+function HeadcountTab({ ev, now, onOpenGuest }: { ev: EventView | null; now: number; onOpenGuest: (guestId: string) => void }) {
   if (!ev) return <div className="card muted">No event selected.</div>;
   const lines = ev.lines.map((l) => `${l.guest_id} | ${l.status} | ${l.seats}`).join("\n");
   const ready = ev.isFinal;
@@ -508,6 +522,10 @@ function HeadcountTab({ ev, now }: { ev: EventView | null; now: number }) {
           </div>
         </div>
         <div className="muted" style={{ marginTop: 8 }}>The system never emails the caterer. Forward this list manually when it is ready.</div>
+      </div>
+      <div className="card">
+        <h3>Seat map</h3>
+        <SeatMap capacity={ev.seatmap.capacity} parties={ev.seatmap.parties} held={ev.seatmap.held} isFinal={ev.isFinal} onOpenGuest={onOpenGuest} />
       </div>
       <div className="grid">
         <div className="card">

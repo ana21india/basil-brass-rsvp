@@ -76,6 +76,10 @@ describe("upload-ready test case files", () => {
     expect(r.guests![0].vip).toBe(true);
     expect(r.guests![1].vip).toBe(false);
   });
+  it("TC13 window over two hours", async () => {
+    const r = await run("TC13_window_over_two_hours.xlsx");
+    expect(r.errors).toEqual(['Invalid field found: rsvp_window_minutes (Event, row 2): got "180", expected a whole number from 1 to 120 (the final headcount is due within two hours of upload)']);
+  });
   it("TC12 bad gap and window", async () => {
     const r = await run("TC12_bad_gap_and_window.xlsx");
     expect(r.errors).toEqual([
@@ -86,7 +90,7 @@ describe("upload-ready test case files", () => {
 });
 
 describe("demo samples", () => {
-  it.each(["sample_valid_dinner.xlsx", "sample_waitlist_demo.xlsx", "sample_vips_over_capacity.xlsx", "sample_party_over_4.xlsx"])("%s is valid", async (f) => {
+  it.each(["sample_valid_dinner.xlsx", "sample_waitlist_demo.xlsx", "sample_vips_over_capacity.xlsx", "sample_party_over_4.xlsx", "sample_large_hall.xlsx"])("%s is valid", async (f) => {
     const r = await run(f);
     expect(r.errors).toEqual([]);
     expect(r.ok).toBe(true);
