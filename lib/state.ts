@@ -5,12 +5,135 @@ import { countDietary, type DietaryPerson } from "./core/dietary";
 import { totalHeadcount } from "./core/headcount";
 import type { SeatingLine } from "./core/types";
 
+const MIN = 60_000;
+const okDelivery = (d: string) => d === "sent" || d === "simulated";
+const waiting = (d: string) => d === "queued" || d === "sending";
+
 function guestStatus(ev: EventRow, g: GuestDb): string {
   if (ev.status === "closed" && g.final_status) return g.final_status;
   if (g.stopped || g.answer === "no") return "DECLINED";
   if (g.answer === "yes") return g.needs_host ? "HOLD (host review)" : "YES (seat decided at close)";
   if (g.replied) return g.clarification_sent ? "UNCLEAR (after clarification)" : "REPLIED (unclear)";
   return "NO REPLY YET";
+}
+
+export type StepState = "done" | "pending" | "progress" | "skipped" | "failed";
+export interface PipelineStep {
+  key: string;
+  label: string;
+  state: StepState;
+  detail: string;
+  /** When this step is (or was) due, in ms since epoch. */
+  dueAt: number | null;
+}
+
+/** What happens next for one guest, with a due time when it is time-driven. */
+export function nextStep(ev: EventRow, g: GuestDb, gap: number, gouts: MessageRow[]): { label: string; dueAt: number | null } {
+  if (ev.status === "closed") {
+    const conf = [...gouts].reverse().find((m) => m.kind === "seat_confirmed" || m.kind === "waitlist_notice");
+    const st = conf ? (okDelivery(conf.delivery) ? "sent" : waiting(conf.delivery) ? "waiting to send" : conf.delivery) : null;
+    switch (g.final_status) {
+      case "ATTENDING": return { label: conf ? `Seat confirmed (${g.final_seats} seat${g.final_seats === 1 ? "" : "s"}); confirmation email ${st}` : `Seat confirmed (${g.final_seats})`, dueAt: null };
+      case "WAITLISTED": return { label: conf ? `Waitlisted; notice email ${st}` : "Waitlisted", dueAt: null };
+      case "DECLINED": return { label: "Closed: declined, no more emails", dueAt: null };
+      default: return { label: "Closed: never gave a clear answer (not attending)", dueAt: null };
+    }
+  }
+  if (g.stopped || g.answer === "no") return { label: "Declined: no more emails will be sent", dueAt: null };
+  if (g.needs_host) return { label: "Waiting for the host to Accept / Decline (see Host alerts)", dueAt: null };
+  if (g.answer === "yes") return { label: "Reply received. Seat confirmation is sent after the window closes", dueAt: ev.close_at };
+  if (g.replied) {
+    return g.clarification_sent
+      ? { label: "Clarification sent: waiting for a clear answer (no answer = not attending)", dueAt: ev.close_at }
+      : { label: "Clarification email about to be sent", dueAt: null };
+  }
+  const base = g.last_chase_at ?? ev.started_at;
+  const due = base + gap;
+  if (g.reminders_sent < 2 && due < ev.close_at) {
+    return { label: `Reminder ${g.reminders_sent + 1} of 2 due`, dueAt: due };
+  }
+  return { label: "No more reminders: waiting for a reply until the window closes", dueAt: ev.close_at };
+}
+
+export function buildPipeline(ev: EventRow, gs: GuestDb[], outs: MessageRow[]): PipelineStep[] {
+  const gap = ev.gap_min * MIN;
+  const closed = ev.status === "closed";
+  const steps: PipelineStep[] = [];
+  const kind = (k: string) => outs.filter((m) => m.kind === k);
+
+  // 1. Invitations
+  const inv = kind("invitation");
+  const invOk = inv.filter((m) => okDelivery(m.delivery)).length;
+  const invWait = inv.filter((m) => waiting(m.delivery)).length;
+  const invFail = inv.filter((m) => m.delivery === "failed").length;
+  steps.push({
+    key: "invite",
+    label: "Invitations",
+    state: invFail ? "failed" : invWait ? "progress" : "done",
+    detail: `${invOk} of ${inv.length} delivered${invWait ? `, ${invWait} waiting to send` : ""}${invFail ? `, ${invFail} failed` : ""}`,
+    dueAt: ev.started_at,
+  });
+
+  // 2 + 3. Reminders (projected for guests who are still silent)
+  const silent = gs.filter((g) => !g.replied && !g.stopped && g.answer === "none");
+  for (const n of [1, 2] as const) {
+    const sent = kind(`reminder_${n}`);
+    const sentOk = sent.filter((m) => okDelivery(m.delivery)).length;
+    const due: number[] = [];
+    if (!closed) {
+      for (const g of silent) {
+        const base = g.last_chase_at ?? ev.started_at;
+        const rs = g.reminders_sent;
+        if (rs >= n) continue;
+        const d = base + (n - rs) * gap;
+        if (d < ev.close_at) due.push(d);
+      }
+    }
+    const label = `Reminder ${n} (one gap after ${n === 1 ? "the invitation" : "reminder 1"})`;
+    if (due.length > 0) {
+      steps.push({
+        key: `r${n}`, label, state: "pending", dueAt: Math.min(...due),
+        detail: `${due.length} guest${due.length === 1 ? "" : "s"} still silent${sent.length ? `; ${sentOk} of ${sent.length} already delivered` : ""}`,
+      });
+    } else if (sent.length > 0) {
+      const w = sent.filter((m) => waiting(m.delivery)).length;
+      steps.push({ key: `r${n}`, label, state: w ? "progress" : "done", dueAt: null, detail: `${sentOk} of ${sent.length} delivered${w ? `, ${w} waiting to send` : ""}` });
+    } else {
+      steps.push({ key: `r${n}`, label, state: "skipped", dueAt: null, detail: "Not sent: nobody was left to remind, or it would fall after the window closes" });
+    }
+  }
+
+  // 4. Window closes
+  steps.push({
+    key: "close",
+    label: "RSVP window closes (seats decided in one pass)",
+    state: closed ? "done" : "pending",
+    dueAt: closed ? ev.closed_at : ev.close_at,
+    detail: closed ? "Closed" : "Seats are decided now; nothing is confirmed before this",
+  });
+
+  // 5. Final headcount to host
+  const fin = kind("final_headcount")[0];
+  steps.push({
+    key: "final",
+    label: "Final headcount email to the host",
+    state: !closed ? "pending" : !fin ? "pending" : okDelivery(fin.delivery) ? "done" : waiting(fin.delivery) ? "progress" : "failed",
+    dueAt: closed ? (fin?.created_at ?? null) : ev.close_at,
+    detail: !closed ? "Sent the moment the window closes" : !fin ? "Being prepared" : okDelivery(fin.delivery) ? `Delivered (${fin.delivery})` : waiting(fin.delivery) ? "Waiting to send" : `Not delivered: ${fin.delivery}`,
+  });
+
+  // 6. Seat confirmations / waitlist notices
+  const conf = outs.filter((m) => m.kind === "seat_confirmed" || m.kind === "waitlist_notice");
+  const confOk = conf.filter((m) => okDelivery(m.delivery)).length;
+  const confWait = conf.filter((m) => waiting(m.delivery)).length;
+  steps.push({
+    key: "confirm",
+    label: "Seat confirmations and waitlist notices to guests",
+    state: !closed ? "pending" : conf.length === 0 ? "skipped" : confWait ? "progress" : confOk === conf.length ? "done" : "failed",
+    dueAt: closed ? null : ev.close_at,
+    detail: !closed ? "Sent only after the window closes" : conf.length === 0 ? "No seated or waitlisted guests to notify" : `${confOk} of ${conf.length} delivered${confWait ? `, ${confWait} waiting to send` : ""}`,
+  });
+  return steps;
 }
 
 export async function buildState() {
@@ -23,6 +146,7 @@ export async function buildState() {
   const now = Date.now();
   const out = events.map((ev) => {
     const gs = guests.filter((g) => g.event_id === ev.event_id);
+    const outs = messages.filter((m) => m.event_id === ev.event_id && m.direction === "out");
     let lines: SeatingLine[];
     if (ev.status === "closed") {
       lines = gs.map((g) => ({
@@ -46,6 +170,7 @@ export async function buildState() {
     }
     const pending = alerts.filter((a) => a.event_id === ev.event_id && a.needs_decision && (a.status === "pending" || a.status === "held")).length;
     const count = (s: string) => lines.filter((l) => l.status === s).length;
+    const gap = ev.gap_min * MIN;
     return {
       event: ev,
       msLeft: ev.status === "running" ? Math.max(0, ev.close_at - now) : 0,
@@ -58,6 +183,15 @@ export async function buildState() {
         declined: count("DECLINED"),
         noReply: count("NO_REPLY"),
       },
+      mail: {
+        total: outs.length,
+        sent: outs.filter((m) => m.delivery === "sent").length,
+        simulated: outs.filter((m) => m.delivery === "simulated").length,
+        waiting: outs.filter((m) => waiting(m.delivery)).length,
+        failed: outs.filter((m) => m.delivery === "failed").length,
+        notDelivered: outs.filter((m) => m.delivery === "not_delivered").length,
+      },
+      pipeline: buildPipeline(ev, gs, outs),
       lines,
       dietary,
       isFinal: ev.status === "closed",
@@ -68,14 +202,26 @@ export async function buildState() {
           : pending > 0
             ? `Ready to send (note: ${pending} host decision${pending === 1 ? "" : "s"} still pending and will not change this list)`
             : "Ready to send to the caterer",
-      guests: gs.map((g) => ({
-        guest_id: g.guest_id, name: g.name, email: g.email, vip: g.vip,
-        status: guestStatus(ev, g),
-        plus_ones: g.plus_ones, answered: g.answer,
-        dietary_own: g.dietary_own, dietary_pp: g.dietary_pp,
-        reminders_sent: g.reminders_sent, last_reply_at: g.last_reply_at,
-        seats: g.final_seats,
-      })),
+      guests: gs.map((g) => {
+        const gouts = outs.filter((m) => m.guest_id === g.guest_id);
+        const last = gouts[gouts.length - 1];
+        return {
+          guest_id: g.guest_id, name: g.name, email: g.email, vip: g.vip,
+          status: guestStatus(ev, g),
+          plus_ones: g.plus_ones, answered: g.answer,
+          dietary_own: g.dietary_own, dietary_pp: g.dietary_pp,
+          reminders_sent: g.reminders_sent, last_reply_at: g.last_reply_at,
+          seats: g.final_seats,
+          emails: {
+            total: gouts.length,
+            delivered: gouts.filter((m) => okDelivery(m.delivery)).length,
+            waiting: gouts.filter((m) => waiting(m.delivery)).length,
+            failed: gouts.filter((m) => m.delivery === "failed").length,
+            last: last ? { kind: last.kind, delivery: last.delivery, at: last.created_at } : null,
+          },
+          next: nextStep(ev, g, gap, gouts),
+        };
+      }),
     };
   });
 

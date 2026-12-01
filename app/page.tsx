@@ -92,9 +92,9 @@ export default function Page() {
             </select>
           </div>
         )}
-        {tab === "Upload" && <UploadTab onDone={refresh} />}
+        {tab === "Upload" && <UploadTab onDone={refresh} onWatch={(id) => { setEventId(id); setTab("Events"); }} />}
         {tab === "Events" && <EventsTab events={events} now={now} onChange={refresh} onOpen={(id) => { setEventId(id); setTab("Guests"); }} />}
-        {tab === "Guests" && <GuestsTab ev={cur} />}
+        {tab === "Guests" && <GuestsTab ev={cur} now={now} />}
         {tab === "Mail threads" && <ThreadsTab ev={cur} messages={state?.messages ?? []} onChange={refresh} />}
         {tab === "Host alerts" && <AlertsTab alerts={state?.alerts ?? []} events={events} onChange={refresh} />}
         {tab === "Headcount" && <HeadcountTab ev={cur} now={now} />}
@@ -105,10 +105,47 @@ export default function Page() {
   );
 }
 
+
+// ---------------------------------------------------------------- status helpers
+function dueText(dueAt: number | null, now: number, done: boolean): string {
+  if (dueAt === null || done) return "";
+  const ms = dueAt - now;
+  if (ms <= 0) return "due now (fires on the next check, within ~15 s)";
+  return "due in " + leftText(ms) + " (at " + fmt(dueAt) + ")";
+}
+
+const STEP_ICON: Record<string, string> = { done: "✓", pending: "⏳", progress: "⏳", skipped: "➖", failed: "✗" };
+const STEP_COLOR: Record<string, string> = { done: "var(--green-d)", pending: "#8a6a12", progress: "#8a6a12", skipped: "var(--muted)", failed: "var(--red)" };
+
+function Pipeline({ e, now }: { e: EventView; now: number }) {
+  const m = e.mail;
+  return (
+    <div style={{ marginTop: 12 }}>
+      <div style={{ fontWeight: 700, marginBottom: 4 }}>What the agent has done and what happens next</div>
+      <div className="muted" style={{ marginBottom: 6 }}>
+        Emails: <b>{m.total}</b> created · {m.sent > 0 && <><b>{m.sent}</b> sent · </>}{m.simulated > 0 && <><b>{m.simulated}</b> simulated (test) · </>}
+        <b>{m.waiting}</b> waiting to send · {m.failed > 0 ? <b style={{ color: "var(--red)" }}>{m.failed} failed</b> : "0 failed"}{m.notDelivered > 0 && <> · {m.notDelivered} stored only (no mail key)</>}
+      </div>
+      {e.pipeline.map((st) => (
+        <div key={st.key} style={{ display: "flex", gap: 8, padding: "5px 0", borderTop: "1px solid var(--line)" }}>
+          <span style={{ width: 18, color: STEP_COLOR[st.state], fontWeight: 700 }}>{STEP_ICON[st.state]}</span>
+          <div style={{ flex: 1 }}>
+            <div><b>{st.label}</b></div>
+            <div className="muted">
+              {st.detail}
+              {st.state === "pending" && st.dueAt !== null && <> · <b style={{ color: "var(--ink)" }}>{dueText(st.dueAt, now, false)}</b></>}
+            </div>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 // ---------------------------------------------------------------- Upload
 type UploadRes = { ok: boolean; event_id?: string; errors: string[]; warnings: string[]; hostNotified?: boolean; guestCount?: number };
 
-function UploadTab({ onDone }: { onDone: () => void }) {
+function UploadTab({ onDone, onWatch }: { onDone: () => void; onWatch: (id: string) => void }) {
   const [busy, setBusy] = useState(false);
   const [res, setRes] = useState<UploadRes | null>(null);
   const [over, setOver] = useState(false);
@@ -169,7 +206,7 @@ function UploadTab({ onDone }: { onDone: () => void }) {
         </div>
         {res && res.ok && (
           <div className="okbox">
-            <b>Started {res.event_id}.</b> Invitations are going out to {res.guestCount} guests. Open the Events or Mail threads tab to follow along.
+            <b>Started {res.event_id}.</b> Invitations are going out to {res.guestCount} guests. Follow what happens next (emails sent, reminders due, confirmations pending) on the Events tab. <button className="btn" style={{ marginLeft: 8 }} onClick={() => res.event_id && onWatch(res.event_id)}>Watch live status</button>
             {res.warnings.length > 0 && (<div className="warnbox"><b>Warnings</b><ul>{res.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul></div>)}
           </div>
         )}
@@ -195,7 +232,7 @@ function EventsTab({ events, now, onChange, onOpen }: { events: EventView[]; now
     onChange();
   }
   return (
-    <div className="grid">
+    <div className="grid" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(420px, 1fr))" }}>
       {events.map((e) => {
         const left = e.event.close_at - now;
         const pct = Math.min(100, Math.round((e.seatsUsed / e.event.capacity) * 100));
@@ -216,6 +253,7 @@ function EventsTab({ events, now, onChange, onOpen }: { events: EventView[]; now
               {e.counts.invited} invited · {e.counts.replied} replied · {e.counts.attending} attending · {e.counts.waitlisted} waitlisted · {e.counts.declined} declined · {e.counts.noReply} no reply
             </div>
             {e.event.warnings.length > 0 && <div className="warnbox"><ul>{e.event.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul></div>}
+            <Pipeline e={e} now={now} />
             <div className="row" style={{ marginTop: 10 }}>
               <button className="btn" onClick={() => onOpen(e.event.event_id)}>Open</button>
               <button className="btn ghost danger" onClick={() => del(e.event.event_id)}>Delete</button>
@@ -228,13 +266,13 @@ function EventsTab({ events, now, onChange, onOpen }: { events: EventView[]; now
 }
 
 // ---------------------------------------------------------------- Guests
-function GuestsTab({ ev }: { ev: EventView | null }) {
+function GuestsTab({ ev, now }: { ev: EventView | null; now: number }) {
   if (!ev) return <div className="card muted">No event selected.</div>;
   const pillFor = (s: string) => (s.startsWith("ATTENDING") ? "ATTENDING" : s.startsWith("WAITLISTED") ? "WAITLISTED" : s.startsWith("DECLINED") ? "DECLINED" : "");
   return (
     <div className="card tblwrap">
       <table>
-        <thead><tr><th>ID</th><th>Name</th><th>VIP</th><th>Status</th><th>Plus-ones</th><th>Seats</th><th>Dietary</th><th>Reminders</th><th>Last reply</th></tr></thead>
+        <thead><tr><th>ID</th><th>Name</th><th>VIP</th><th>Status</th><th>Plus-ones</th><th>Seats</th><th>Dietary</th><th>Reminders</th><th>Last reply</th><th>Emails</th><th>Next step</th></tr></thead>
         <tbody>
           {ev.guests.map((g) => (
             <tr key={g.guest_id}>
@@ -247,6 +285,15 @@ function GuestsTab({ ev }: { ev: EventView | null }) {
               <td>{[g.dietary_own && "own: " + g.dietary_own, g.dietary_pp && "plus-ones: " + g.dietary_pp].filter(Boolean).join(" · ") || "—"}</td>
               <td>{g.reminders_sent} of 2</td>
               <td>{fmt(g.last_reply_at)}</td>
+              <td>
+                {g.emails.total} created
+                <div className="muted">{g.emails.delivered} delivered{g.emails.waiting > 0 ? ", " + g.emails.waiting + " waiting" : ""}{g.emails.failed > 0 ? ", " + g.emails.failed + " failed" : ""}</div>
+                {g.emails.last && <div className="muted">last: {g.emails.last.kind.replace(/_/g, " ")} ({g.emails.last.delivery})</div>}
+              </td>
+              <td style={{ minWidth: 220 }}>
+                {g.next.label}
+                {g.next.dueAt !== null && ev.event.status === "running" && <div><b>{dueText(g.next.dueAt, now, false)}</b></div>}
+              </td>
             </tr>
           ))}
         </tbody>
