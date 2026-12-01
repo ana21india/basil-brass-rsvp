@@ -40,7 +40,6 @@ Tables are created automatically on first request. No migration step.
 | `RESEND_FROM` | optional, default `Basil & Brass <onboarding@resend.dev>` |
 | `MOCK_RECIPIENT` | your own email: **every** email is delivered here, with `Intended recipient:` in the body header and stored in the database |
 | `GMAIL_USER`, `GMAIL_APP_PASSWORD` | optional: read replies you send from Gmail (see below) |
-| `CALENDLY_TOKEN`, `CALENDLY_EVENT_TYPE`, `CALENDLY_TIMEZONE` | optional: book seated guests into Calendly (see below) |
 
 Without `RESEND_API_KEY` the app still works end to end: mail is stored and shown in Mail threads, just not delivered.
 
@@ -99,18 +98,12 @@ The check runs whenever the agent runs (every 15 seconds while the dashboard is 
 
 Setup: `GMAIL_USER` (your address) and `GMAIL_APP_PASSWORD` (Google Account → Security → 2-Step Verification → App passwords). Revoke the app password any time to cut access.
 
-## Calendly calendar blocks
-
-Set the **event date and time** (India time) on an event's card. When the window closes, every guest who is seated (ATTENDING) is booked into Calendly for that time with `POST /invitees` (Scheduling API, token scope `scheduled_events:write`; the endpoint is documented as available on every plan). Calendly books the slot on your calendar and sends the guest a calendar invitation, which blocks their calendar. Waitlisted, declined and silent guests are never booked. Each guest is booked once; a time set after close, or a late guest accepted by the host, books at that moment. If Calendly rejects a booking (for example the time is not an open slot on your event type) the seat stays confirmed, the host gets an alert, and **Retry failed calendar bookings** is on the event card.
-
-Setup: `CALENDLY_TOKEN` (Calendly → Integrations → API & Webhooks → personal access token), optionally `CALENDLY_EVENT_TYPE` (otherwise your first active event type) and `CALENDLY_TIMEZONE` (default Asia/Kolkata). TEST events never call Calendly; they record the request that would be sent.
-
 ## Test lab (in the dashboard)
 
-The **Test lab** tab runs 35 end-to-end scenarios (11 file-validation, 21 flow and 3 integration scenarios) against the real system (real database, real Gemini reading, the same code the dashboard uses). Time is simulated, so reminder gaps and the RSVP window are skipped forward instead of waited for. For every scenario it shows each step, each check (pass or fail with expected vs actual) and every exception handled, and links to the test event's Guests, Mail threads, Host alerts and Headcount views.
+The **Test lab** tab runs 33 end-to-end scenarios (11 file-validation, 21 flow and 1 integration scenario) against the real system (real database, real Gemini reading, the same code the dashboard uses). Time is simulated, so reminder gaps and the RSVP window are skipped forward instead of waited for. For every scenario it shows each step, each check (pass or fail with expected vs actual) and every exception handled, and links to the test event's Guests, Mail threads, Host alerts and Headcount views.
 
 * Test events are named `TEST-...`. Their emails are stored and visible in Mail threads (marked `simulated`) but not sent, so a full run does not use up Resend's 100 emails a day. A checkbox switches real delivery on.
-* Scenario groups: file validation (V), integrations (E, C: Gmail replies and Calendly), reminders (R), reply reading (P), seating (S), VIP handling (H), host decisions (D) and robustness (X, such as concurrent ticks and two events at once).
+* Scenario groups: file validation (V), integrations (E: replies from Gmail), reminders (R), reply reading (P), seating (S), VIP handling (H), host decisions (D) and robustness (X, such as concurrent ticks and two events at once).
 * Every flow scenario also checks global rules: the caterer is never emailed, subjects start with the event ID, at most 2 reminders and 1 clarification per guest, one Final headcount, seats never exceed capacity, declined guests are never emailed again, and the exact final line format.
 * From the command line: `npx tsx --env-file=.env.local scripts/run-tests.ts` (optionally with scenario id prefixes such as `V` or `H01`).
 

@@ -1,6 +1,6 @@
 import ExcelJS from "exceljs";
 import { q, getSetting, type AlertRow, type EventRow, type GuestDb, type MessageRow } from "./db";
-import { closeEvent, decideAlert, getEvent, getGuests, handleUpload, processReply, setEventStart, retryCalendar, tick } from "./agent";
+import { closeEvent, decideAlert, getEvent, getGuests, handleUpload, processReply, tick } from "./agent";
 import { handleInboundMessage } from "./inbox";
 import { flushOutbox } from "./email";
 import { guestEmail, hostEmail, replyAddress } from "./recipient";
@@ -883,7 +883,7 @@ add(flow({
 }));
 
 
-// ---- Integrations: Gmail replies and Calendly --------------------------------------
+// ---- Integrations: Gmail replies --------------------------------------
 add(flow({
   id: "E01", category: "Integrations", name: "Reply sent from Gmail: maybe → clarification → yes",
   description: "A reply you send from Gmail (to the hidden per-guest address) is read as that guest's reply; quoted history is stripped; strangers, duplicates and unknown addresses are ignored.",
@@ -933,73 +933,6 @@ add(flow({
     c.exception("Ignored inbound email", "stranger, duplicate, unknown token, no token and empty reply were all ignored safely");
   },
 }));
-add(flow({
-  id: "C01", category: "Integrations", name: "Calendly: seated guests are booked once",
-  description: "After close, only ATTENDING guests are booked (waitlisted and declined are not) for the event time, exactly once; a time set after close books then; a late Accept books too.",
-  run: async (c) => {
-    const when = Date.now() + 3 * 86_400_000;
-    const a = await c.start([["G001", "Asha Rao"], ["G002", "Bilal Khan"], ["G003", "Chitra Iyer"], ["G004", "Dev Kapoor"], ["G005", "Esha Joshi"]], { cap: 4, suffix: "A" });
-    c.step("Set the event date/time, then guests answer");
-    c.check("Event time saved", (await setEventStart(a, when)).ok);
-    await c.reply(a, "G001", "Yes, just me.");
-    await c.reply(a, "G002", "Yes, with 1 friend.");
-    await c.reply(a, "G003", "Yes, with 1 friend.");
-    await c.reply(a, "G004", "No, I can't come.");
-    await c.reply(a, "G005", "Yes, just me.");
-    c.eq("Nothing is booked before the window closes", Object.values(await c.guests(a)).filter((g) => g.calendly_status).length, 0);
-    await c.closeNow(a);
-    let g = await c.guests(a);
-    c.eq("Seated guests G001, G002, G005 are booked", [g.G001.calendly_status, g.G002.calendly_status, g.G005.calendly_status], ["dry_run", "dry_run", "dry_run"]);
-    c.eq("Waitlisted G003 and declined G004 are NOT booked", [g.G003.calendly_status, g.G004.calendly_status], [null, null]);
-    const note = g.G002.calendly_note ?? "";
-    c.check("The request carries the event time in UTC", note.includes('"start_time":"' + new Date(when).toISOString() + '"'), note);
-    c.check("…and the guest's own name and email", note.includes('"name":"Bilal Khan"') && note.includes('"email":"' + guestEmail("G002") + '"'), note);
-    c.step("More agent runs must not book anyone twice");
-    const notes = JSON.stringify(Object.values(g).map((x) => [x.guest_id, x.calendly_status, x.calendly_note]));
-    await tick({ flush: false, only: [a] });
-    await closeEvent(a);
-    await setEventStart(a, when);
-    g = await c.guests(a);
-    c.eq("Bookings unchanged (each guest booked once)", JSON.stringify(Object.values(g).map((x) => [x.guest_id, x.calendly_status, x.calendly_note])), notes);
-
-    c.step("A second event closes with no event time, then the time is set afterwards");
-    const b = await c.start([["G001", "Asha Rao"], ["G002", "Bilal Khan"]], { cap: 10, suffix: "B" });
-    await c.reply(b, "G001", "Yes, just me.");
-    await c.closeNow(b);
-    c.eq("No time set, so nothing is booked", Object.values(await c.guests(b)).filter((x) => x.calendly_status).length, 0);
-    c.check("Time saved after close", (await setEventStart(b, when)).ok);
-    c.eq("Setting the time after close books the seated guest", (await c.guests(b)).G001.calendly_status, "dry_run");
-    c.step("A late reply is accepted by the host");
-    await c.reply(b, "G002", "Sorry for the delay, yes please, just me.");
-    const late = (await c.alerts(b, "late_reply"))[0];
-    await c.decide(late.id, "accept");
-    c.eq("The late guest is seated and booked too", [(await c.guests(b)).G002.final_status, (await c.guests(b)).G002.calendly_status], ["ATTENDING", "dry_run"]);
-    c.eq("Clearing the time is allowed", (await setEventStart(b, null)).ok, true);
-  },
-}));
-add(flow({
-  id: "C02", category: "Integrations", name: "Calendly failure: seat stays confirmed, host is told",
-  description: "If Calendly rejects a booking the guest keeps their seat and email, the host gets an alert, and the failure can be retried.",
-  run: async (c) => {
-    const id = await c.start([["G001", "Asha Rao"], ["G002", "Dev FAILTEST"]], { cap: 10 });
-    await setEventStart(id, Date.now() + 2 * 86_400_000);
-    await c.reply(id, "G001", "Yes, just me.");
-    await c.reply(id, "G002", "Yes, just me.");
-    await c.closeNow(id);
-    const g = await c.guests(id);
-    c.eq("G001 booked, G002 failed", [g.G001.calendly_status, g.G002.calendly_status], ["dry_run", "failed"]);
-    c.check("The failure reason is recorded", /not an open slot/.test(g.G002.calendly_note ?? ""), g.G002.calendly_note ?? "");
-    c.eq("G002 still has the confirmed seat and the confirmation email", [g.G002.final_status, (await c.out(id, "G002", "seat_confirmed")).length], ["ATTENDING", 1]);
-    c.eq("Host alert raised once", (await c.alerts(id, "calendly_failed")).length, 1);
-    c.check("Host emailed about it", (await c.hostMail(id)).some((m) => /calendar booking failed/.test(m.subject)));
-    c.step("Host retries");
-    const r = await retryCalendar(id);
-    c.eq("Retry runs only for the failed guest (and fails again, as designed)", r, { booked: 0, failed: 1 });
-    c.eq("G001 is not booked a second time", (await c.guests(id)).G001.calendly_status, "dry_run");
-    c.exception("Calendly booking failed", "G002 (simulated), seat unaffected, host alerted");
-  },
-}));
-
 // ---------------------------------------------------------------------------
 // Runner
 // ---------------------------------------------------------------------------
@@ -1023,7 +956,7 @@ async function summarizeExceptions(c: Ctx, ids: string[]): Promise<ExceptionItem
   const out: ExceptionItem[] = [...c.exceptionsExtra];
   if (ids.length) {
     const al = await q<{ type: string; n: number }>(`SELECT type, count(*)::int n FROM alerts WHERE event_id = ANY($1) GROUP BY type`, [ids]);
-    const label: Record<string, string> = { escalation: "VIP escalation raised", late_reply: "Late reply sent to host", over4: "Party over 4 sent to host", odd_reply: "Unusual reply flagged", vip_over_capacity: "VIPs exceed capacity alert", vip_silence: "VIP silence heads-up", calendly_failed: "Calendly booking failed" };
+    const label: Record<string, string> = { escalation: "VIP escalation raised", late_reply: "Late reply sent to host", over4: "Party over 4 sent to host", odd_reply: "Unusual reply flagged", vip_over_capacity: "VIPs exceed capacity alert", vip_silence: "VIP silence heads-up" };
     for (const a of al) out.push({ kind: "Host alert (system)", detail: `${label[a.type] ?? a.type} ×${a.n}` });
     const fb = await q<{ n: number }>(`SELECT count(*)::int n FROM messages WHERE event_id = ANY($1) AND reading->>'source'='fallback'`, [ids]);
     if (fb[0]?.n) out.push({ kind: "Fallback reader used", detail: `${fb[0].n} reply(ies) were read by the keyword fallback, not Gemini` });

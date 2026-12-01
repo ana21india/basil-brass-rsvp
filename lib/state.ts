@@ -4,7 +4,6 @@ import { computeSeating } from "./core/seating";
 import { countDietary, type DietaryPerson } from "./core/dietary";
 import { totalHeadcount } from "./core/headcount";
 import { inboxConfigured } from "./inbox";
-import { calendlyConfigured } from "./calendly";
 import type { SeatingLine } from "./core/types";
 
 const MIN = 60_000;
@@ -29,23 +28,13 @@ export interface PipelineStep {
   dueAt: number | null;
 }
 
-function calendarText(ev: EventRow, g: GuestDb): string {
-  if (!ev.event_start) return "";
-  switch (g.calendly_status) {
-    case "booked": return " · calendar blocked in Calendly";
-    case "dry_run": return " · calendar booking simulated (test event)";
-    case "failed": return " · calendar booking FAILED (see Host alerts)";
-    default: return " · calendar booking pending";
-  }
-}
-
 /** What happens next for one guest, with a due time when it is time-driven. */
 export function nextStep(ev: EventRow, g: GuestDb, gap: number, gouts: MessageRow[]): { label: string; dueAt: number | null } {
   if (ev.status === "closed") {
     const conf = [...gouts].reverse().find((m) => m.kind === "seat_confirmed" || m.kind === "waitlist_notice");
     const st = conf ? (okDelivery(conf.delivery) ? "sent" : waiting(conf.delivery) ? "waiting to send" : conf.delivery) : null;
     switch (g.final_status) {
-      case "ATTENDING": return { label: (conf ? `Seat confirmed (${g.final_seats} seat${g.final_seats === 1 ? "" : "s"}); confirmation email ${st}` : `Seat confirmed (${g.final_seats})`) + calendarText(ev, g), dueAt: null };
+      case "ATTENDING": return { label: (conf ? `Seat confirmed (${g.final_seats} seat${g.final_seats === 1 ? "" : "s"}); confirmation email ${st}` : `Seat confirmed (${g.final_seats})`), dueAt: null };
       case "WAITLISTED": return { label: conf ? `Waitlisted; notice email ${st}` : "Waitlisted", dueAt: null };
       case "DECLINED": return { label: "Closed: declined, no more emails", dueAt: null };
       default: return { label: "Closed: never gave a clear answer (not attending)", dueAt: null };
@@ -67,7 +56,7 @@ export function nextStep(ev: EventRow, g: GuestDb, gap: number, gouts: MessageRo
   return { label: "No more reminders: waiting for a reply until the window closes", dueAt: ev.close_at };
 }
 
-export function buildPipeline(ev: EventRow, gs: GuestDb[], outs: MessageRow[], calendlyOn = true): PipelineStep[] {
+export function buildPipeline(ev: EventRow, gs: GuestDb[], outs: MessageRow[]): PipelineStep[] {
   const gap = ev.gap_min * MIN;
   const closed = ev.status === "closed";
   const steps: PipelineStep[] = [];
@@ -145,25 +134,6 @@ export function buildPipeline(ev: EventRow, gs: GuestDb[], outs: MessageRow[], c
     dueAt: closed ? null : ev.close_at,
     detail: !closed ? "Sent only after the window closes" : conf.length === 0 ? "No seated or waitlisted guests to notify" : `${confOk} of ${conf.length} delivered${confWait ? `, ${confWait} waiting to send` : ""}`,
   });
-
-  // 7. Calendar blocks through Calendly
-  const seated = gs.filter((g) => g.final_status === "ATTENDING");
-  const cb = (k: string) => seated.filter((g) => g.calendly_status === k).length;
-  const label = "Calendar blocks for seated guests (Calendly)";
-  if (!ev.event_start) {
-    steps.push({ key: "calendar", label, state: "skipped", dueAt: null, detail: "No event date and time set. Set it on this card to block calendars." });
-  } else if (!closed) {
-    steps.push({ key: "calendar", label, state: "pending", dueAt: ev.close_at, detail: `Seated guests are booked for ${new Date(ev.event_start + 330 * MIN).toISOString().slice(0, 16).replace("T", " ")} IST right after the window closes${calendlyOn ? "" : " (Calendly is not connected yet)"}` });
-  } else {
-    const done = cb("booked") + cb("dry_run");
-    const failed = cb("failed");
-    const open = seated.length - done - failed;
-    steps.push({
-      key: "calendar", label, dueAt: null,
-      state: failed ? "failed" : open > 0 ? (calendlyOn ? "progress" : "pending") : seated.length === 0 ? "skipped" : "done",
-      detail: seated.length === 0 ? "No seated guests" : `${done} of ${seated.length} booked${cb("dry_run") ? " (simulated, test event)" : ""}${failed ? `, ${failed} failed` : ""}${open > 0 ? `, ${open} waiting${calendlyOn ? "" : " (Calendly is not connected yet)"}` : ""}`,
-    });
-  }
   return steps;
 }
 
@@ -222,7 +192,7 @@ export async function buildState() {
         failed: outs.filter((m) => m.delivery === "failed").length,
         notDelivered: outs.filter((m) => m.delivery === "not_delivered").length,
       },
-      pipeline: buildPipeline(ev, gs, outs, calendlyConfigured()),
+      pipeline: buildPipeline(ev, gs, outs),
       lines,
       dietary,
       isFinal: ev.status === "closed",
@@ -251,11 +221,10 @@ export async function buildState() {
             last: last ? { kind: last.kind, delivery: last.delivery, at: last.created_at } : null,
           },
           next: nextStep(ev, g, gap, gouts),
-          calendar: g.calendly_status,
         };
       }),
     };
   });
 
-  return { now, events: out, alerts, messages, uploads, integrations: { gmail: inboxConfigured(), calendly: calendlyConfigured() } };
+  return { now, events: out, alerts, messages, uploads, integrations: { gmail: inboxConfigured() } };
 }

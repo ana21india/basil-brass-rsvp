@@ -143,47 +143,14 @@ function Pipeline({ e, now }: { e: EventView; now: number }) {
 }
 
 
-// ---------------------------------------------------------------- integrations + event time
-function Integrations({ i }: { i?: { gmail: boolean; calendly: boolean } }) {
+// ---------------------------------------------------------------- integrations
+function Integrations({ i }: { i?: { gmail: boolean } }) {
   if (!i) return null;
-  const dot = (on: boolean) => <span style={{ color: on ? "var(--green-d)" : "var(--red)", fontWeight: 700 }}>{on ? "● connected" : "○ not connected"}</span>;
   return (
     <div className="card" style={{ padding: "10px 14px" }}>
-      <div className="row">
-        <span><b>Replies from Gmail:</b> {dot(i.gmail)}{!i.gmail && <span className="muted"> (add GMAIL_USER and GMAIL_APP_PASSWORD; until then replies go through the Mail threads box)</span>}</span>
-        <span><b>Calendly calendar blocks:</b> {dot(i.calendly)}{!i.calendly && <span className="muted"> (add CALENDLY_TOKEN)</span>}</span>
-      </div>
-    </div>
-  );
-}
-
-function EventTime({ e, onChange }: { e: EventView; onChange: () => void }) {
-  const toLocal = (ms: number | null) => (ms ? new Date(ms + 330 * 60000).toISOString().slice(0, 16) : "");
-  const [val, setVal] = useState(toLocal(e.event.event_start));
-  const [msg, setMsg] = useState("");
-  const failed = e.guests.some((g) => g.calendar === "failed");
-  async function save(v: string | null) {
-    const r = await fetch(`/api/events/${encodeURIComponent(e.event.event_id)}/schedule`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ start: v }) });
-    const j = await r.json();
-    setMsg(j.message || "");
-    if (v === null) setVal("");
-    onChange();
-  }
-  async function retry() {
-    const r = await fetch(`/api/events/${encodeURIComponent(e.event.event_id)}/calendar-retry`, { method: "POST" });
-    setMsg((await r.json()).message || "");
-    onChange();
-  }
-  return (
-    <div style={{ marginTop: 12 }}>
-      <div style={{ fontWeight: 700, marginBottom: 4 }}>Event date and time (India time) for Calendly</div>
-      <div className="row">
-        <input type="datetime-local" value={val} onChange={(x) => setVal(x.target.value)} />
-        <button className="btn" disabled={!val} onClick={() => save(val)}>Save</button>
-        {e.event.event_start && <button className="btn ghost" onClick={() => save(null)}>Clear</button>}
-        {failed && <button className="btn ghost" onClick={retry}>Retry failed calendar bookings</button>}
-      </div>
-      <div className="muted">Seated guests are booked into Calendly for this time when the window closes. It must be an open slot on your Calendly event type. {msg && <b style={{ color: "var(--ink)" }}> {msg}</b>}</div>
+      <b>Replies from Gmail:</b>{" "}
+      <span style={{ color: i.gmail ? "var(--green-d)" : "var(--red)", fontWeight: 700 }}>{i.gmail ? "● connected" : "○ not connected"}</span>
+      {!i.gmail && <span className="muted"> (add GMAIL_USER and GMAIL_APP_PASSWORD; until then replies go through the Mail threads box)</span>}
     </div>
   );
 }
@@ -270,7 +237,7 @@ function UploadTab({ onDone, onWatch }: { onDone: () => void; onWatch: (id: stri
 }
 
 // ---------------------------------------------------------------- Events
-function EventsTab({ events, now, onChange, onOpen, integrations }: { events: EventView[]; now: number; onChange: () => void; onOpen: (id: string) => void; integrations?: { gmail: boolean; calendly: boolean } }) {
+function EventsTab({ events, now, onChange, onOpen, integrations }: { events: EventView[]; now: number; onChange: () => void; onOpen: (id: string) => void; integrations?: { gmail: boolean } }) {
   if (!events.length) return <><Integrations i={integrations} /><div className="card muted">No events yet. Upload a file on the Upload tab.</div></>;
   async function del(id: string) {
     if (!confirm(`Delete ${id} and all its guests, emails and alerts? This cannot be undone.`)) return;
@@ -302,7 +269,6 @@ function EventsTab({ events, now, onChange, onOpen, integrations }: { events: Ev
             </div>
             {e.event.warnings.length > 0 && <div className="warnbox"><ul>{e.event.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul></div>}
             <Pipeline e={e} now={now} />
-            <EventTime key={e.event.event_id + String(e.event.event_start)} e={e} onChange={onChange} />
             <div className="row" style={{ marginTop: 10 }}>
               <button className="btn" onClick={() => onOpen(e.event.event_id)}>Open</button>
               <button className="btn ghost danger" onClick={() => del(e.event.event_id)}>Delete</button>
