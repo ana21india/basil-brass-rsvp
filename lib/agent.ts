@@ -25,7 +25,7 @@ async function getGuest(eventId: string, guestId: string): Promise<GuestDb | nul
 }
 
 const GUEST_COLS = new Set([
-  "answer", "stopped", "replied", "plus_ones", "plus_basis", "dietary_own", "dietary_pp", "needs_host",
+  "answer", "stopped", "replied", "plus_ones", "plus_basis", "dietary_own", "dietary_pp", "dietary_pp_count", "needs_host",
   "host_declined", "clear_at", "last_reply_at", "reminders_sent", "reminder1_at", "last_chase_at",
   "clarification_sent", "vip_silence_alerted", "vip_noreply_escalated", "vip_unclear_escalated",
   "final_status", "final_seats",
@@ -234,6 +234,7 @@ async function handleLiveReply(ev: EventRow, guest: GuestDb, text: string, r: Re
       plus_basis: keepParty ? guest.plus_basis : r.plus_one_basis,
       dietary_own: noDiet ? guest.dietary_own : r.dietary_own,
       dietary_pp: noDiet ? guest.dietary_pp : r.dietary_plus_ones,
+      dietary_pp_count: noDiet ? guest.dietary_pp_count : r.dietary_plus_ones_count,
       needs_host: needsHost,
       host_declined: false,
       clear_at: prev === "yes" ? guest.clear_at : now,
@@ -263,8 +264,16 @@ async function handleLiveReply(ev: EventRow, guest: GuestDb, text: string, r: Re
       patch.plus_basis = r.plus_one_basis ?? "stated";
     }
     if (r.dietary_own) patch.dietary_own = r.dietary_own;
-    if (r.dietary_plus_ones) patch.dietary_pp = r.dietary_plus_ones;
+    if (r.dietary_plus_ones) { patch.dietary_pp = r.dietary_plus_ones; patch.dietary_pp_count = r.dietary_plus_ones_count; }
     if (Object.keys(patch).length) await updateGuest(id.e, id.g, patch);
+  }
+
+  // A clear answer replaces whatever unusual earlier reply was waiting for the host: that alert is out of date.
+  if (r.status === "yes" || r.status === "no" || r.status === "stop_contact") {
+    await q(
+      `UPDATE alerts SET status='superseded', resolved_at=$3 WHERE event_id=$1 AND guest_id=$2 AND status='pending' AND type IN ('odd_reply','over4')`,
+      [id.e, id.g, Date.now()],
+    );
   }
 
   if (hostAlert) {
@@ -431,7 +440,7 @@ export async function closeEvent(eventId: string): Promise<boolean> {
   for (const l of seating.lines) {
     if (l.status !== "ATTENDING") continue;
     const g = byId.get(l.guest_id)!;
-    people.push({ own: g.dietary_own, plus_ones: g.dietary_pp, plus_one_count: l.seats - 1 });
+    people.push({ own: g.dietary_own, plus_ones: g.dietary_pp, plus_one_count: l.seats - 1, pp_count: g.dietary_pp_count });
   }
   const raw = people.flatMap((p) => [p.own, p.plus_ones]).filter((x): x is string => !!x);
   const map = await groupDietary(raw);
@@ -463,6 +472,7 @@ export type Decision = "accept" | "decline" | "hold";
 export async function decideAlert(alertId: number, decision: Decision): Promise<{ ok: boolean; message: string }> {
   const alert = (await q<AlertRow>(`SELECT * FROM alerts WHERE id=$1`, [alertId]))[0];
   if (!alert) return { ok: false, message: "Alert not found." };
+  if (alert.status === "superseded") return { ok: false, message: "The guest has since sent a clear reply, so this is out of date." };
   if (alert.status === "accepted" || alert.status === "declined") return { ok: false, message: `Already ${alert.status}.` };
   const ev = (await getEvent(alert.event_id))!;
   const guest = alert.guest_id ? await getGuest(alert.event_id, alert.guest_id) : null;
@@ -483,7 +493,7 @@ export async function decideAlert(alertId: number, decision: Decision): Promise<
       let patch: Partial<GuestDb> = { needs_host: false, host_declined: false };
       if (alert.type === "late_reply" && reading) {
         if (reading.status === "yes") {
-          patch = { ...patch, answer: "yes", plus_ones: reading.plus_ones ?? 0, plus_basis: reading.plus_one_basis, dietary_own: reading.dietary_own, dietary_pp: reading.dietary_plus_ones, clear_at: Date.now() };
+          patch = { ...patch, answer: "yes", plus_ones: reading.plus_ones ?? 0, plus_basis: reading.plus_one_basis, dietary_own: reading.dietary_own, dietary_pp: reading.dietary_plus_ones, dietary_pp_count: reading.dietary_plus_ones_count ?? null, clear_at: Date.now() };
         } else if (reading.status === "no" || reading.status === "stop_contact") {
           patch = { ...patch, answer: "no", plus_ones: 0, stopped: reading.status === "stop_contact" || guest.stopped, ...(closed ? { final_status: "DECLINED", final_seats: 0 } : {}) };
           await updateGuest(ev.event_id, guest.guest_id, patch);

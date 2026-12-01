@@ -1,4 +1,5 @@
 import { normalizeReading } from "./core/reply";
+import { withPartialCount } from "./core/partial";
 import { fallbackCategories } from "./core/dietary";
 import { fallbackRead } from "./core/fallbackReader";
 import type { ReplyReading } from "./core/types";
@@ -70,6 +71,7 @@ JSON fields:
     Vague group rules (plus_ones = extra people): "my family" = 3 (total 1+3), "friends" / "a few friends" = 2 (total 1+2), "my spouse / wife / husband / partner" = 1 (total 1+1). "a plus one" = 1 (stated). Any explicit number is taken as stated, even if large.
 - "dietary_own": the guest's own dietary requirements in their words, or null.
 - "dietary_plus_ones": dietary requirements for each plus-one in the guest's words, or null. If the guest gives a requirement for "us/we/all of us/the family" copy it to BOTH fields. If they say it is only for themselves ("I'm vegan, they eat anything"), put it only in dietary_own. If the need applies to only SOME of the group ("one of us", "one of my friends is nut allergic", "my wife is vegetarian but I eat anything"), do NOT copy it to everyone: put it in dietary_own only, so it is counted once, or in dietary_plus_ones only when it clearly belongs to the plus-ones.
+- "dietary_plus_ones_count": integer, only when dietary_plus_ones applies to just SOME of the plus-ones: "I'll come with my two sisters. One of them is vegan" = 1 (dietary_plus_ones "vegan"); "three friends, two are vegetarian" = 2. null when it applies to every plus-one or there is no plus-one need. Never larger than plus_ones.
 - "needs_host_review": true if anything is very odd and should not be guessed: abusive or threatening text, contradictory answers, demands, VIP-status claims, more than 4 plus-ones, a request to change the event, legal or complaint language. Otherwise false.
 - "reason": one short sentence explaining your reading.
 
@@ -78,7 +80,7 @@ Output only the JSON object.`;
 
 /** Keyword reader used when Gemini is unreachable, so the agent never stalls (see core/fallbackReader). */
 function heuristicReading(text: string): ReplyReading {
-  return normalizeReading(fallbackRead(text));
+  return withPartialCount(normalizeReading(fallbackRead(text)), text);
 }
 
 export interface ReadReplyInput {
@@ -109,7 +111,7 @@ ${thread || "(none)"}
 ${input.replyText.slice(0, 4000)}
 </guest_reply>`;
     const out = await ask(READ_SYSTEM, user, { json: true });
-    return { ...normalizeReading(extractJson(out)), source: "gemini" };
+    return { ...withPartialCount(normalizeReading(extractJson(out)), input.replyText), source: "gemini" };
   } catch (e) {
     console.error("readReply failed, using fallback:", e instanceof Error ? e.message : e);
     return { ...heuristicReading(input.replyText), source: "fallback" };

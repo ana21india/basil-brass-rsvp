@@ -103,6 +103,7 @@ export function ensureSchema(): Promise<void> {
         )`,
         `CREATE TABLE IF NOT EXISTS settings (key text PRIMARY KEY, value text NOT NULL)`,
         `ALTER TABLE guests ADD COLUMN IF NOT EXISTS reply_token text`,
+        `ALTER TABLE guests ADD COLUMN IF NOT EXISTS dietary_pp_count int`,
         `ALTER TABLE messages ADD COLUMN IF NOT EXISTS next_try float8`,
         `ALTER TABLE messages ADD COLUMN IF NOT EXISTS attempts int NOT NULL DEFAULT 0`,
         `CREATE TABLE IF NOT EXISTS inbox_seen (message_id text PRIMARY KEY, seen_at float8 NOT NULL, outcome text)`,
@@ -169,6 +170,7 @@ export interface GuestDb {
   plus_basis: string | null;
   dietary_own: string | null;
   dietary_pp: string | null;
+  dietary_pp_count: number | null;
   needs_host: boolean;
   host_declined: boolean;
   clear_at: number | null;
@@ -210,7 +212,7 @@ export interface AlertRow {
   type: string;
   title: string;
   detail: string;
-  status: "pending" | "accepted" | "declined" | "held" | "info";
+  status: "pending" | "accepted" | "declined" | "held" | "info" | "superseded";
   created_at: number;
   resolved_at: number | null;
   needs_decision: boolean;

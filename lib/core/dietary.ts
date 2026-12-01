@@ -31,6 +31,8 @@ export interface DietaryPerson {
   own: string | null;
   plus_ones: string | null;
   plus_one_count: number;
+  /** When only some plus-ones have the need ("one of them is vegan"); never more than plus_one_count. */
+  pp_count?: number | null;
 }
 
 /**
@@ -49,7 +51,8 @@ export function countDietary(
   };
   for (const p of people) {
     if (p.own) for (const c of cats(p.own)) add(c.trim().toLowerCase(), 1);
-    if (p.plus_ones) for (const c of cats(p.plus_ones)) add(c.trim().toLowerCase(), p.plus_one_count);
+    const ppN = p.pp_count != null && p.pp_count >= 1 ? Math.min(p.pp_count, p.plus_one_count) : p.plus_one_count;
+    if (p.plus_ones) for (const c of cats(p.plus_ones)) add(c.trim().toLowerCase(), ppN);
   }
   return Object.fromEntries(Object.entries(counts).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])));
 }

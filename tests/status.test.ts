@@ -12,7 +12,7 @@ const ev = (over: Partial<EventRow> = {}): EventRow => ({
 });
 const guest = (over: Partial<GuestDb> = {}): GuestDb => ({
   event_id: "EV-1", guest_id: "G001", ord: 0, name: "A", email: "a@x.com", vip: false, answer: "none", stopped: false,
-  replied: false, plus_ones: 0, plus_basis: null, dietary_own: null, dietary_pp: null, needs_host: false, host_declined: false,
+  replied: false, plus_ones: 0, plus_basis: null, dietary_own: null, dietary_pp: null, dietary_pp_count: null, needs_host: false, host_declined: false,
   clear_at: null, last_reply_at: null, reminders_sent: 0, reminder1_at: null, last_chase_at: T0, clarification_sent: false,
   vip_silence_alerted: false, vip_noreply_escalated: false, vip_unclear_escalated: false, final_status: null, final_seats: null, reply_token: null, ...over,
 });

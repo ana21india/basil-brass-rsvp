@@ -58,6 +58,8 @@ export interface ReplyReading {
   dietary_own: string | null;
   /** Dietary needs of each plus-one, as written. Equal to own unless the guest said a need is only theirs. */
   dietary_plus_ones: string | null;
+  /** How many plus-ones that need applies to, when only some of them have it ("one of them is vegan" = 1). null = every plus-one. */
+  dietary_plus_ones_count: number | null;
   needs_host_review: boolean;
   reason: string;
 }

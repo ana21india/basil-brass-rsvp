@@ -15,7 +15,7 @@ const n = (s: string): number => {
   return /^\d+$/.test(t) ? Number(t) : (NUM[t] ?? 0);
 };
 
-const GROUP = "(friends?|guests?|people|persons?|colleagues?|coworkers?|kids?|children|relatives?|cousins?|others|more|family members|members|adults?)";
+const GROUP = "(friends?|guests?|people|persons?|colleagues?|coworkers?|kids?|children|relatives?|cousins?|sisters?|brothers?|siblings?|sons?|daughters?|others|more|family members|members|adults?)";
 const SPOUSE = "(wife|husband|hubby|spouse|partner|girlfriend|boyfriend|fianc[eé]e?|missus|better half)";
 const DIET: [RegExp, string][] = [
   [/\bpure[- ]veg(etarian)?\b/, "pure veg"],
@@ -136,7 +136,7 @@ function dietary(t: string): { own: string | null; pp: string | null } {
 export function fallbackRead(text: string): ReplyReading {
   const t = clean(text);
   const base: ReplyReading = {
-    status: "unclear", plus_ones: null, plus_one_basis: null, dietary_own: null, dietary_plus_ones: null,
+    status: "unclear", plus_ones: null, plus_one_basis: null, dietary_own: null, dietary_plus_ones: null, dietary_plus_ones_count: null,
     needs_host_review: false, reason: "Read by the keyword reader because Gemini was unavailable; please double-check.",
   };
   if (!t) return { ...base, reason: "Empty reply." };

@@ -617,6 +617,36 @@ add(flow({
   },
 }));
 add(flow({
+  id: "P08", category: "Replies", name: "A dietary need that belongs to only some of the group is counted once per person",
+  description: "“Two sisters, one is vegan” = 1 vegan, not 2; “three friends, two vegetarian” = 2; “all of us vegan” = everyone.",
+  run: async (c) => {
+    const id = await c.start([["G001", "Asha Rao"], ["G002", "Bilal Khan"], ["G003", "Chitra Iyer"]], { cap: 20 });
+    await c.reply(id, "G001", "I'll come with my two sisters. One of them is vegan.");
+    await c.reply(id, "G002", "Yes, bringing 3 friends. Two of them are vegetarian.");
+    await c.reply(id, "G003", "Yes, coming with my wife and son. All of us are gluten free.");
+    await c.closeNow(id);
+    const d = (await c.event(id)).final_dietary ?? {};
+    c.info("Dietary counts: " + JSON.stringify(d));
+    c.eq("vegan = 1 (only one of the two sisters)", d.vegan, 1);
+    c.eq("vegetarian = 2 (two of the three friends)", d.vegetarian, 2);
+    c.check("gluten-free = 3 (the whole party of three)", Object.entries(d).some(([k, v]) => /gluten/.test(k) && v === 3), JSON.stringify(d));
+  },
+}));
+add(flow({
+  id: "P09", category: "Replies", name: "A later clear reply retires the host alert it replaces",
+  description: "A party of 7 goes to the host; the guest then writes “actually just me”. The old alert must stop asking for a decision and the guest is seated normally.",
+  run: async (c) => {
+    const id = await c.start([["G001", "Asha Rao"], ["G002", "Bilal Khan"]], { cap: 10 });
+    await c.reply(id, "G001", "Yes, coming with 6 friends!");
+    c.eq("An alert for the host is pending", (await c.alerts(id, "over4")).map((a) => a.status), ["pending"]);
+    await c.reply(id, "G001", "Sorry, correction: just me, no friends.");
+    c.eq("The old alert is marked replaced, not pending", (await c.alerts(id, "over4")).map((a) => a.status), ["superseded"]);
+    await c.reply(id, "G002", "Yes, just me.");
+    await c.closeNow(id);
+    c.eq("G001 seated with 1 seat, no host decision needed", await c.finalLines(id), ["G001 | ATTENDING | 1", "G002 | ATTENDING | 1"]);
+  },
+}));
+add(flow({
   id: "P06", category: "Replies", name: "Latest clear reply wins",
   description: "A guest changes their mind before close; the latest clear answer is used.",
   run: async (c) => {

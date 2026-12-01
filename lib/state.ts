@@ -165,7 +165,7 @@ export async function buildState() {
       for (const l of lines) {
         if (l.status !== "ATTENDING") continue;
         const g = gs.find((x) => x.guest_id === l.guest_id)!;
-        people.push({ own: g.dietary_own, plus_ones: g.dietary_pp, plus_one_count: l.seats - 1 });
+        people.push({ own: g.dietary_own, plus_ones: g.dietary_pp, plus_one_count: l.seats - 1, pp_count: g.dietary_pp_count });
       }
       dietary = countDietary(people);
     }

@@ -350,13 +350,17 @@ function ThreadsTab({ ev, messages, onChange, focus }: { ev: EventView | null; m
 
   async function send() {
     if (!text.trim()) return;
+    const sent = text;
     setBusy(true); setErr("");
+    setText(""); // clear at once so anything typed while this send finishes is kept
     try {
-      const r = await fetch("/api/reply", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ eventId: ev!.event.event_id, guestId: gid, text }) });
+      const r = await fetch("/api/reply", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ eventId: ev!.event.event_id, guestId: gid, text: sent }) });
       const j = await r.json();
       if (!r.ok) throw new Error(j.error || "failed");
-      setText("");
-    } catch (e) { setErr(e instanceof Error ? e.message : "failed"); }
+    } catch (e) {
+      setText((cur) => cur || sent); // give the draft back if the send failed
+      setErr(e instanceof Error ? e.message : "failed");
+    }
     finally { setBusy(false); onChange(); }
   }
 
@@ -440,13 +444,13 @@ function AlertsTab({ alerts, events, onChange }: { alerts: Alert[]; events: Even
       <div className="row" style={{ justifyContent: "space-between" }}>
         <div>
           {isVip(a) && <span className="pill vip">VIP</span>}{" "}
-          <span className={"pill " + (a.status === "pending" ? "bad" : a.status === "accepted" ? "ok" : "warn")}>{a.needs_decision ? a.status.toUpperCase() : "INFO"}</span>{" "}
+          <span className={"pill " + (a.status === "pending" ? "bad" : a.status === "accepted" ? "ok" : "warn")}>{a.needs_decision ? (a.status === "superseded" ? "REPLACED BY A LATER REPLY" : a.status.toUpperCase()) : "INFO"}</span>{" "}
           <b>{a.event_id}</b> · {a.title}
         </div>
         <span className="muted">{fmt(a.created_at)}</span>
       </div>
       <pre>{a.detail}</pre>
-      {a.needs_decision && a.status !== "accepted" && a.status !== "declined" && (
+      {a.needs_decision && a.status !== "accepted" && a.status !== "declined" && a.status !== "superseded" && (
         <div className="row">
           <button className="btn" onClick={() => decide(a.id, "accept")}>Accept</button>
           <button className="btn ghost danger" onClick={() => decide(a.id, "decline")}>Decline</button>

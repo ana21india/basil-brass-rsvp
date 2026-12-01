@@ -19,7 +19,7 @@ export const CRITERIA: Criterion[] = [
   { id: "R06", title: "Plus-ones take seats; seated people never exceed the venue capacity", points: 10, scenarios: ["P04", "S01", "D01"] },
   { id: "R07", title: "Over capacity: VIPs first, then reply order, parties waitlisted whole and told clearly", points: 10, scenarios: ["S01", "S02", "S03", "H03"] },
   { id: "R08", title: "A silent or unclear VIP is not counted and the host gets a separate [EV-xx] ESCALATION [Gxxx] email", points: 8, scenarios: ["H01", "H02", "D03"] },
-  { id: "R09", title: "Exactly one Final headcount email: the exact guest lines, the total and the dietary counts", points: 12, scenarios: ["P01", "P05", "X02"] },
+  { id: "R09", title: "Exactly one Final headcount email: the exact guest lines, the total and the dietary counts", points: 12, scenarios: ["P01", "P05", "P08", "X02"] },
   { id: "R10", title: "Every email subject starts with the event ID", points: 5, scenarios: ["P01", "H01", "V01", "D02", "E01"] },
   { id: "R11", title: "Mail goes only to guests and the host, never to the caterer", points: 5, scenarios: ["P01", "D02", "X01"] },
   { id: "R12", title: "Guest text is treated as data; the agent survives an AI outage; repeated ticks never double-send", points: 6, scenarios: ["D04", "F01", "X02", "X03"] },

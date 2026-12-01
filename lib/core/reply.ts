@@ -47,12 +47,19 @@ export function normalizeReading(raw: unknown): ReplyReading {
     if (status === "no" || status === "stop_contact") plus = 0;
   }
 
+  let dietCount: number | null = null;
+  const dc = o.dietary_plus_ones_count;
+  if (typeof dc === "number" && Number.isFinite(dc) && dc >= 1) dietCount = Math.round(dc);
+  else if (typeof dc === "string" && /^\d+$/.test(dc.trim()) && Number(dc) >= 1) dietCount = Number(dc.trim());
+  if (!str(o.dietary_plus_ones)) dietCount = null;
+
   return {
     status,
     plus_ones: plus,
     plus_one_basis: basis,
     dietary_own: str(o.dietary_own),
     dietary_plus_ones: str(o.dietary_plus_ones),
+    dietary_plus_ones_count: dietCount,
     needs_host_review: needsReview,
     reason,
   };
