@@ -11,3 +11,7 @@ Basil_Brass_Test_Cases.xlsx
 ~$*
 test-results/
 playwright-report/
+reports/
+
+.vercel
+.env*
