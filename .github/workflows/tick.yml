@@ -1,0 +1,24 @@
+# Backup timer. The dashboard already ticks every 15 s while a page is open; this keeps reminders,
+# reply reading and window close moving even when nobody has the dashboard open.
+# GitHub runs scheduled jobs at most every 5 minutes and may start them a few minutes late, so this is a
+# safety net, not the primary clock. It only calls the public /api/tick endpoint of the live site.
+name: tick
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch: {}
+
+permissions: {}
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Ask the live site to run its timers
+        env:
+          SITE_URL: https://basil-brass-rsvp-ananta17.vercel.app
+        run: |
+          curl --silent --show-error --fail-with-body --max-time 120 --retry 2 --retry-delay 5 \
+            -X POST -H "Content-Type: application/json" -d '{}' "$SITE_URL/api/tick" || echo "tick call failed (will retry in 5 minutes)"

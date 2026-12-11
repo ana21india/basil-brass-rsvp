@@ -195,8 +195,11 @@ export async function checkInvariants(c: Ctx, eventId: string) {
 
   c.check(`[${eventId}] Every email goes only to the host or a guest (the caterer is never emailed)`, outs.every((m) => allowed.has((m.to_addr ?? "").toLowerCase())),
     "unexpected recipient: " + outs.filter((m) => !allowed.has((m.to_addr ?? "").toLowerCase())).map((m) => m.to_addr).join(", "));
-  c.check(`[${eventId}] Every subject starts with the event ID (escalations read "[EV-xx] ESCALATION [Gxxx]")`, outs.every((m) => m.subject.startsWith(`[${eventId}]`)),
-    "bad subject: " + outs.filter((m) => !m.subject.startsWith(`[${eventId}]`)).map((m) => m.subject).join(" | "));
+  // The case gives one exact subject, "ESCALATION [G004]", which is the only one without the event prefix.
+  const subjectOk = (m: { subject: string; kind: string }) =>
+    m.subject.startsWith(`[${eventId}]`) || (m.kind === "vip_escalation" && /^ESCALATION \[[^\]]+\]$/.test(m.subject));
+  c.check(`[${eventId}] Every subject starts with the event ID, except the escalation, which is exactly "ESCALATION [Gxxx]"`, outs.every(subjectOk),
+    "bad subject: " + outs.filter((m) => !subjectOk(m)).map((m) => m.subject).join(" | "));
   const per = (g: GuestDb, kind: string) => outs.filter((m) => m.guest_id === g.guest_id && m.kind === kind).length;
   c.check(`[${eventId}] No guest gets more than 2 reminders in total (1 + 1)`, guests.every((g) => per(g, "reminder_1") <= 1 && per(g, "reminder_2") <= 1),
     "too many reminders");
@@ -746,7 +749,7 @@ add(flow({
 // ---- VIP ---------------------------------------------------------------------
 add(flow({
   id: "H01", category: "VIP", name: "VIP silence: heads-up, then ESCALATION at close",
-  description: "Host-only heads-up after reminder 1; at close the silent VIP is not counted and the host gets “[EV-xx] ESCALATION [G004]”.",
+  description: "Host-only heads-up after reminder 1; at close the silent VIP is not counted and the host gets exactly “ESCALATION [G004]”.",
   run: async (c) => {
     const id = await c.start([["G001", "Asha Rao"], ["G003", "Chitra Iyer", true], ["G004", "Dev Kapoor", true]], { gap: 10, win: 60 });
     await c.reply(id, "G003", "Yes, delighted, just me.");
@@ -760,7 +763,7 @@ add(flow({
     await c.closeNow(id);
     const esc = await c.hostMail(id, "vip_escalation");
     c.eq("Exactly one escalation email", esc.length, 1);
-    c.eq("Subject starts with the event ID and carries the exact “ESCALATION [G004]”", esc[0]?.subject, `[${id}] ESCALATION [G004]`);
+    c.eq("Subject is exactly “ESCALATION [G004]”, as the case writes it", esc[0]?.subject, "ESCALATION [G004]");
     c.check("Escalation names the event and the VIP", /EV|TEST/.test(esc[0]?.body ?? "") && /Dev Kapoor/.test(esc[0]?.body ?? ""));
     c.eq("VIP is NO_REPLY and not counted", (await c.finalLines(id)).find((l) => l.startsWith("G004")), "G004 | NO_REPLY | 0");
     const al = (await c.alerts(id, "escalation"))[0];
@@ -783,7 +786,7 @@ add(flow({
     c.eq("No escalation yet", (await c.alerts(id, "escalation")).length, 0);
     await c.reply(id, "G001", "Still can't say, sorry.");
     const esc = await c.hostMail(id, "vip_escalation");
-    c.eq("ESCALATION [G001] sent immediately", esc.map((m) => m.subject), [`[${id}] ESCALATION [G001]`]);
+    c.eq("ESCALATION [G001] sent immediately", esc.map((m) => m.subject), ["ESCALATION [G001]"]);
     c.eq("Event is still running at that point", (await c.event(id)).status, "running");
     await c.closeNow(id);
     c.eq("No duplicate escalation at close", (await c.hostMail(id, "vip_escalation")).length, 1);
@@ -879,7 +882,7 @@ add(flow({
     await c.closeNow(id);
     const esc = await c.alerts(id, "escalation");
     c.eq("Two escalations (G001, G002)", esc.length, 2);
-    c.eq("Subjects are exact", (await c.hostMail(id, "vip_escalation")).map((m) => m.subject).sort(), [`[${id}] ESCALATION [G001]`, `[${id}] ESCALATION [G002]`]);
+    c.eq("Subjects are exact", (await c.hostMail(id, "vip_escalation")).map((m) => m.subject).sort(), ["ESCALATION [G001]", "ESCALATION [G002]"]);
     const e1 = esc.find((a) => a.guest_id === "G001")!;
     const e2 = esc.find((a) => a.guest_id === "G002")!;
     await c.decide(e1.id, "hold");

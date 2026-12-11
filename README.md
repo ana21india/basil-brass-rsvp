@@ -10,6 +10,17 @@ A web app for an events agency. A host uploads one Excel file per event. An agen
 
 The system never emails the caterer. The dashboard shows a tally and a "ready to send" status for the planner to forward by hand.
 
+## For evaluators (read this first)
+
+* **Live site:** https://basil-brass-rsvp-ananta17.vercel.app (no login). Same code as this repository.
+* **Try it with a file:** Upload tab → pick a sample from the dropdown (`TC01_valid_event` is a valid event; `TC02`–`TC13` are deliberately broken files with the exact error each should show), or drop your own `.xlsx` (`Guests` + `Event` sheets as in the brief). A rejected file shows every problem together as `Invalid field found: <column> (<sheet>, row n): got "<value>", expected <rule>`, and nothing is sent to guests.
+* **Answer as a guest:** Mail threads tab → pick the event and a guest → type the reply in the box ("Yes, with my wife, she is vegetarian"). Gemini's reading appears beside it. Replying by real email also works.
+* **Keep the dashboard open while you test.** Reminders, reading Gmail replies and the window close are driven by a 15-second clock that runs in the open dashboard. A backup job (`.github/workflows/tick.yml`) also pings the site every 5 minutes, but GitHub can start it a few minutes late, so for a timed test keep a tab open.
+* **Mail is real.** Emails go through Gmail to the addresses in the uploaded file (and replies from those addresses are read). To test without emailing anyone else, use plus-addresses of one inbox (`you+g001@gmail.com`, `you+g002@gmail.com`, ...). Events named `TEST-...` (the built-in Test lab) never send real mail.
+* **Where to look:** *Mail threads* is the log of every email sent and received. *Host alerts*, and the red **Needs your attention** panel beside every tab, show what needs the host (VIP escalations, parties over 4, late and odd replies). *Headcount* shows the final lines, dietary counts and a seat map. The host's single `[EV-xx] Final headcount` email is in **Mail threads → Host inbox**.
+* **Exact subjects:** every email subject starts with the event ID (`[EV-01] ...`) except the VIP escalation, which is exactly `ESCALATION [G004]` as the case writes it.
+* **Limits worth knowing:** the RSVP window may be at most 120 minutes; the Test lab (39 scenarios, 558 checks) and 211 unit tests plus 23 browser tests are described below.
+
 ## Tabs
 
 Upload · Events · Guests · Mail threads (with a box to reply *as* a guest, and Gemini's reading beside each reply) · Host alerts (Accept / Decline / Hold) · Headcount · Errors.
@@ -20,7 +31,7 @@ Upload · Events · Guests · Mail threads (with a box to reply *as* a guest, an
 
 ## Stack
 
-Next.js (App Router, TypeScript) on Vercel · Neon Postgres · Google Gemini API · Resend · `exceljs`.
+Next.js (App Router, TypeScript) on Vercel · Neon Postgres · Google Gemini API · Gmail (SMTP to send, IMAP to read replies; Resend only as an optional fallback) · `exceljs`.
 
 ## Setup
 
@@ -64,7 +75,7 @@ Vercel's free (Hobby) plan only allows cron jobs about once a day, which is too 
 ## Rules as built
 
 * Window closes `rsvp_window_minutes` after the first email (upload time); it may be at most 120 minutes, because the final headcount is due within two hours of upload. Reminder 1 = one gap after the invitation, reminder 2 = one gap after reminder 1; a reminder that would land on or after close is not sent.
-* Clarification: one per guest, separate from reminders. Still unclear => counts as `NO_REPLY` (not attending). VIP still unclear => `[EV-01] ESCALATION [G004]` to the host.
+* Clarification: one per guest, separate from reminders. Still unclear => counts as `NO_REPLY` (not attending). VIP still unclear => an email with the exact subject `ESCALATION [G004]` to the host (the case's one exact subject; the event ID is the first line of the body).
 * Seating is decided in one pass at close: VIPs first (by reply time among themselves), then everyone by the time of the reply that made their answer clear. Exact tie: single before party, then alphabetical. A party that does not fit is waitlisted whole; later parties that do fit are still seated.
 * Plus-ones: stated numbers up to 4 are taken as is. Vague: family = 1+3, friends = 1+2, spouse = 1+1. More than 4 is **not** auto-seated; the host gets an alert (Accept / Decline / Hold). Unaccepted at close, such a party shows as `WAITLISTED`.
 * VIPs: same two-reminder cap with warmer wording; host heads-up if a VIP has not replied one gap after reminder 1; host alerted at once if VIP yeses pass capacity (or at close).
@@ -114,7 +125,7 @@ The **Test lab** tab runs 37 end-to-end scenarios (12 file-validation, 22 flow a
 
 * Test events are named `TEST-...`. Their emails are stored and visible in Mail threads (marked `simulated`) but not sent, so a full run does not use up Resend's 100 emails a day. A checkbox switches real delivery on.
 * Scenario groups: file validation (V), integrations (E: replies from Gmail), reminders (R), reply reading (P), seating (S), VIP handling (H), host decisions (D) and robustness (X, such as concurrent ticks and two events at once).
-* Every flow scenario also checks global rules: the caterer is never emailed, subjects start with the event ID, at most 2 reminders and 1 clarification per guest, one Final headcount, seats never exceed capacity, declined guests are never emailed again, and the exact final line format.
+* Every flow scenario also checks global rules: the caterer is never emailed, subjects start with the event ID (except the exact `ESCALATION [Gxxx]`), at most 2 reminders and 1 clarification per guest, one Final headcount, seats never exceed capacity, declined guests are never emailed again, and the exact final line format.
 * From the command line: `npx tsx --env-file=.env.local scripts/run-tests.ts` (optionally with scenario id prefixes such as `V` or `H01`).
 
 ### Browser tests (Playwright)
