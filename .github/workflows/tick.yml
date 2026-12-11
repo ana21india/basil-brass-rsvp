@@ -19,6 +19,7 @@ jobs:
       - name: Ask the live site to run its timers
         env:
           SITE_URL: https://basil-brass-rsvp-ananta17.vercel.app
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
         run: |
           curl --silent --show-error --fail-with-body --max-time 120 --retry 2 --retry-delay 5 \
-            -X POST -H "Content-Type: application/json" -d '{}' "$SITE_URL/api/tick" || echo "tick call failed (will retry in 5 minutes)"
+            -X POST -H "Authorization: Bearer $CRON_SECRET" -H "Content-Type: application/json" -d '{}' "$SITE_URL/api/tick" || echo "tick call failed (will retry in 5 minutes)"

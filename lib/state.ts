@@ -1,9 +1,10 @@
-import { q, type AlertRow, type EventRow, type GuestDb, type MessageRow } from "./db";
+import { q, getSetting, type AlertRow, type EventRow, type GuestDb, type MessageRow } from "./db";
 import { toSeatingGuests } from "./agent";
 import { computeSeating, compareForSeating } from "./core/seating";
 import { countDietary, type DietaryPerson } from "./core/dietary";
 import { totalHeadcount } from "./core/headcount";
 import { inboxConfigured } from "./inbox";
+import { schedulerHealth } from "./core/health";
 import type { SeatingLine } from "./core/types";
 
 const MIN = 60_000;
@@ -240,5 +241,8 @@ export async function buildState() {
     };
   });
 
-  return { now, events: out, alerts, messages, uploads, integrations: { gmail: inboxConfigured() } };
+  let beat: { at?: number; source?: string } = {};
+  try { beat = JSON.parse((await getSetting("scheduler_heartbeat")) ?? "{}"); } catch { /* unreadable heartbeat counts as never run */ }
+  const scheduler = { ...schedulerHealth(typeof beat.at === "number" ? beat.at : null, now), source: beat.source ?? null };
+  return { now, events: out, alerts, messages, uploads, integrations: { gmail: inboxConfigured() }, scheduler };
 }

@@ -7,6 +7,7 @@ import { computeSeating, vipSeatDemand, MAX_AUTO_PLUS_ONES } from "./core/seatin
 import { countDietary, type DietaryPerson } from "./core/dietary";
 import { finalHeadcountSubject, formatFinalHeadcountBody } from "./core/headcount";
 import { reminderDue, vipSilenceAlertDue } from "./core/schedule";
+import { planHostAlert } from "./core/alertDedupe";
 import type { ReplyReading, SeatingGuest } from "./core/types";
 import * as T from "./templates";
 
@@ -67,7 +68,20 @@ async function raiseAlert(a: {
   needs_decision: boolean;
   payload?: Record<string, unknown>;
   mail: { subject: string; body: string };
+  /** When set, only one open decision exists per guest and type: a repeat of the same request is ignored, a changed one updates it in place. */
+  dedupeKey?: string;
 }) {
+  if (a.dedupeKey !== undefined && a.guest_id) {
+    const open = (await q<AlertRow>(`SELECT * FROM alerts WHERE event_id=$1 AND guest_id=$2 AND type=$3 AND status IN ('pending','held') ORDER BY id DESC LIMIT 1`, [a.ev.event_id, a.guest_id, a.type]))[0];
+    const plan = planHostAlert(open ? { key: ((open.payload as { key?: string } | null)?.key ?? null) } : null, a.dedupeKey);
+    if (plan === "skip") return;
+    if (plan === "update") {
+      await q(`UPDATE alerts SET title=$2, detail=$3, payload=$4, status='pending', resolved_at=NULL WHERE id=$1`, [open.id, a.title, a.detail, JSON.stringify({ ...(a.payload ?? {}), key: a.dedupeKey })]);
+      await enqueue({ event_id: a.ev.event_id, guest_id: null, kind: "host_decision", to: a.ev.host_email, ...a.mail });
+      return;
+    }
+    a = { ...a, payload: { ...(a.payload ?? {}), key: a.dedupeKey } };
+  }
   await q(
     `INSERT INTO alerts (event_id, guest_id, type, title, detail, status, created_at, needs_decision, payload)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
@@ -199,8 +213,19 @@ export async function processReply(eventId: string, guestId: string, rawText: st
   return { reading, closed: ev.status === "closed" };
 }
 
+/** A guest who said no or asked us to stop gets nothing more: anything still waiting in the outbox for them is cancelled. */
+async function cancelQueuedMail(eventId: string, guestId: string) {
+  await q(
+    `UPDATE messages SET delivery='cancelled', delivery_note='Cancelled: the guest declined or asked us to stop' WHERE event_id=$1 AND guest_id=$2 AND direction='out' AND delivery='queued'`,
+    [eventId, guestId],
+  );
+}
+
 async function handleLateReply(ev: EventRow, guest: GuestDb, text: string, r: ReplyReading) {
-  if (r.status === "stop_contact") await updateGuest(ev.event_id, guest.guest_id, { stopped: true });
+  if (r.status === "stop_contact") {
+    await updateGuest(ev.event_id, guest.guest_id, { stopped: true });
+    await cancelQueuedMail(ev.event_id, guest.guest_id);
+  }
   const detail = `${guest.name} (${guest.guest_id}) replied AFTER the RSVP window closed:\n"${text}"\n\nGemini reads this as: ${r.status}${r.status === "yes" ? `, ${r.plus_ones ?? 0} plus-one(s)` : ""}. ${r.reason}${r.needs_host_review ? "\nNote: flagged as unusual." : ""}`;
   await raiseAlert({
     ev, guest_id: guest.guest_id, type: "late_reply", title: `Late reply from ${guest.name} (${guest.guest_id})`,
@@ -216,8 +241,9 @@ async function handleLateReply(ev: EventRow, guest: GuestDb, text: string, r: Re
 async function handleLiveReply(ev: EventRow, guest: GuestDb, text: string, r: ReplyReading, now: number) {
   const id = { e: ev.event_id, g: guest.guest_id };
   const prev = guest.answer;
-  let hostAlert: { type: "over4" | "odd_reply"; detail: string; title: string } | null = null;
+  let hostAlert: { type: "over4" | "odd_reply"; detail: string; title: string; key: string } | null = null;
 
+  if (r.status === "stop_contact" || r.status === "no") await cancelQueuedMail(id.e, id.g);
   if (r.status === "stop_contact") {
     await updateGuest(id.e, id.g, { answer: "no", stopped: true, plus_ones: 0, needs_host: false, clear_at: prev === "no" ? guest.clear_at : now });
   } else if (r.status === "no") {
@@ -243,6 +269,7 @@ async function handleLiveReply(ev: EventRow, guest: GuestDb, text: string, r: Re
       const over4 = plus > 4;
       hostAlert = {
         type: over4 ? "over4" : "odd_reply",
+        key: over4 ? `plus:${plus}` : `text:${text.trim().toLowerCase()}`,
         title: over4 ? `Party of ${plus + 1} from ${guest.name} (${guest.guest_id})` : `Unusual reply from ${guest.name} (${guest.guest_id})`,
         detail: `${guest.name} (${guest.guest_id}) replied:\n"${text}"\n\nGemini reads this as: yes, ${plus} plus-one(s). ${r.reason}\nThis party is NOT seated automatically. Accept to seat it as read, Decline, or Hold.`,
       };
@@ -250,6 +277,7 @@ async function handleLiveReply(ev: EventRow, guest: GuestDb, text: string, r: Re
   } else if (r.needs_host_review) {
     hostAlert = {
       type: "odd_reply",
+      key: `text:${text.trim().toLowerCase()}`,
       title: `Unusual reply from ${guest.name} (${guest.guest_id})`,
       detail: `${guest.name} (${guest.guest_id}) replied:\n"${text}"\n\nGemini reads this as: ${r.status}. ${r.reason}`,
     };
@@ -271,8 +299,9 @@ async function handleLiveReply(ev: EventRow, guest: GuestDb, text: string, r: Re
   // A clear answer replaces whatever unusual earlier reply was waiting for the host: that alert is out of date.
   if (r.status === "yes" || r.status === "no" || r.status === "stop_contact") {
     await q(
-      `UPDATE alerts SET status='superseded', resolved_at=$3 WHERE event_id=$1 AND guest_id=$2 AND status='pending' AND type IN ('odd_reply','over4')`,
-      [id.e, id.g, Date.now()],
+      // The same kind of request the guest has just repeated is not out of date: it is updated in place below.
+      `UPDATE alerts SET status='superseded', resolved_at=$3 WHERE event_id=$1 AND guest_id=$2 AND status='pending' AND type IN ('odd_reply','over4') AND type <> $4`,
+      [id.e, id.g, Date.now(), hostAlert?.type ?? ""],
     );
   }
 
@@ -280,6 +309,7 @@ async function handleLiveReply(ev: EventRow, guest: GuestDb, text: string, r: Re
     await raiseAlert({
       ev, guest_id: id.g, type: hostAlert.type, title: hostAlert.title, detail: hostAlert.detail, needs_decision: true,
       payload: { reading: r }, mail: T.hostDecision(evT(ev), hostAlert.title, hostAlert.detail),
+      dedupeKey: hostAlert.key,
     });
   }
 
@@ -534,7 +564,9 @@ async function placeAfterClose(ev: EventRow, guestId: string): Promise<string> {
   }
   if (g.final_status === "ATTENDING") return `${g.name} keeps the original ${g.final_seats} seat(s); the new party size (${party}) does not fit.`;
   await updateGuest(ev.event_id, guestId, { final_status: "WAITLISTED", final_seats: 0 });
-  await enqueue({ event_id: ev.event_id, guest_id: guestId, kind: "waitlist_notice", to: g.email, ...T.waitlistNotice(evT(ev), guT(g), { partySize: party }) });
+  // Each waitlisted guest gets exactly one waitlist notice, even if they are waitlisted again after close.
+  const told = await q(`SELECT 1 FROM messages WHERE event_id=$1 AND guest_id=$2 AND kind='waitlist_notice' LIMIT 1`, [ev.event_id, guestId]);
+  if (!told.length) await enqueue({ event_id: ev.event_id, guest_id: guestId, kind: "waitlist_notice", to: g.email, ...T.waitlistNotice(evT(ev), guT(g), { partySize: party }) });
   return `${g.name} waitlisted: only ${free} seat(s) free for a party of ${party}.`;
 }
 

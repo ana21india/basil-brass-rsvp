@@ -2,7 +2,7 @@ import ExcelJS from "exceljs";
 import { q, getSetting, setSetting, type AlertRow, type EventRow, type GuestDb, type MessageRow } from "./db";
 import { closeEvent, decideAlert, getEvent, getGuests, handleUpload, processReply, tick } from "./agent";
 import { handleInboundMessage } from "./inbox";
-import { flushOutbox } from "./email";
+import { flushOutbox, setTestTransport } from "./email";
 import { guestEmail, hostEmail, replyAddress } from "./recipient";
 import { buildWorkbook } from "./samples";
 
@@ -160,6 +160,16 @@ export class Ctx {
     this.info(`⏩ RSVP window ends → ${r.closed ? "event closed, final headcount created" : "event was already closed"}`);
     return r;
   }
+  /**
+   * The live site shares this database and sends/simulates queued mail on its own timer. A scenario that must look at mail
+   * while it is still waiting parks it (retry time in the future) so nobody else flushes it, and releases it when ready.
+   */
+  async hold(eventId: string) {
+    await q(`UPDATE messages SET next_try=$2 WHERE event_id=$1 AND direction='out' AND delivery='queued'`, [eventId, Date.now() + 10 * MIN]);
+  }
+  async release(eventId: string) {
+    await q(`UPDATE messages SET next_try=NULL WHERE event_id=$1 AND direction='out' AND delivery='queued' AND next_try > $2`, [eventId, Date.now() + MIN]);
+  }
   async decide(alertId: number, d: "accept" | "decline" | "hold") {
     const r = await decideAlert(alertId, d);
     this.info(`Host clicks ${d.toUpperCase()} → ${r.message}`);
@@ -195,10 +205,9 @@ export async function checkInvariants(c: Ctx, eventId: string) {
 
   c.check(`[${eventId}] Every email goes only to the host or a guest (the caterer is never emailed)`, outs.every((m) => allowed.has((m.to_addr ?? "").toLowerCase())),
     "unexpected recipient: " + outs.filter((m) => !allowed.has((m.to_addr ?? "").toLowerCase())).map((m) => m.to_addr).join(", "));
-  // The case gives one exact subject, "ESCALATION [G004]", which is the only one without the event prefix.
   const subjectOk = (m: { subject: string; kind: string }) =>
-    m.subject.startsWith(`[${eventId}]`) || (m.kind === "vip_escalation" && /^ESCALATION \[[^\]]+\]$/.test(m.subject));
-  c.check(`[${eventId}] Every subject starts with the event ID, except the escalation, which is exactly "ESCALATION [Gxxx]"`, outs.every(subjectOk),
+    m.subject.startsWith(`[${eventId}] `) && (m.kind !== "vip_escalation" || new RegExp(`^\\[${eventId}\\] ESCALATION \\[G\\d+\\]$`).test(m.subject));
+  c.check(`[${eventId}] Every subject starts with the event ID (the escalation is "[${eventId}] ESCALATION [Gxxx]")`, outs.every(subjectOk),
     "bad subject: " + outs.filter((m) => !subjectOk(m)).map((m) => m.subject).join(" | "));
   const per = (g: GuestDb, kind: string) => outs.filter((m) => m.guest_id === g.guest_id && m.kind === kind).length;
   c.check(`[${eventId}] No guest gets more than 2 reminders in total (1 + 1)`, guests.every((g) => per(g, "reminder_1") <= 1 && per(g, "reminder_2") <= 1),
@@ -749,7 +758,7 @@ add(flow({
 // ---- VIP ---------------------------------------------------------------------
 add(flow({
   id: "H01", category: "VIP", name: "VIP silence: heads-up, then ESCALATION at close",
-  description: "Host-only heads-up after reminder 1; at close the silent VIP is not counted and the host gets exactly “ESCALATION [G004]”.",
+  description: "Host-only heads-up after reminder 1; at close the silent VIP is not counted and the host gets exactly “[EV-xx] ESCALATION [G004]”.",
   run: async (c) => {
     const id = await c.start([["G001", "Asha Rao"], ["G003", "Chitra Iyer", true], ["G004", "Dev Kapoor", true]], { gap: 10, win: 60 });
     await c.reply(id, "G003", "Yes, delighted, just me.");
@@ -763,7 +772,7 @@ add(flow({
     await c.closeNow(id);
     const esc = await c.hostMail(id, "vip_escalation");
     c.eq("Exactly one escalation email", esc.length, 1);
-    c.eq("Subject is exactly “ESCALATION [G004]”, as the case writes it", esc[0]?.subject, "ESCALATION [G004]");
+    c.eq("Subject is exactly “" + `[${id}] ESCALATION [G004]` + "”", esc[0]?.subject, `[${id}] ESCALATION [G004]`);
     c.check("Escalation names the event and the VIP", /EV|TEST/.test(esc[0]?.body ?? "") && /Dev Kapoor/.test(esc[0]?.body ?? ""));
     c.eq("VIP is NO_REPLY and not counted", (await c.finalLines(id)).find((l) => l.startsWith("G004")), "G004 | NO_REPLY | 0");
     const al = (await c.alerts(id, "escalation"))[0];
@@ -786,7 +795,7 @@ add(flow({
     c.eq("No escalation yet", (await c.alerts(id, "escalation")).length, 0);
     await c.reply(id, "G001", "Still can't say, sorry.");
     const esc = await c.hostMail(id, "vip_escalation");
-    c.eq("ESCALATION [G001] sent immediately", esc.map((m) => m.subject), ["ESCALATION [G001]"]);
+    c.eq("ESCALATION [G001] sent immediately", esc.map((m) => m.subject), [`[${id}] ESCALATION [G001]`]);
     c.eq("Event is still running at that point", (await c.event(id)).status, "running");
     await c.closeNow(id);
     c.eq("No duplicate escalation at close", (await c.hostMail(id, "vip_escalation")).length, 1);
@@ -882,7 +891,7 @@ add(flow({
     await c.closeNow(id);
     const esc = await c.alerts(id, "escalation");
     c.eq("Two escalations (G001, G002)", esc.length, 2);
-    c.eq("Subjects are exact", (await c.hostMail(id, "vip_escalation")).map((m) => m.subject).sort(), ["ESCALATION [G001]", "ESCALATION [G002]"]);
+    c.eq("Subjects are exact", (await c.hostMail(id, "vip_escalation")).map((m) => m.subject).sort(), [`[${id}] ESCALATION [G001]`, `[${id}] ESCALATION [G002]`]);
     const e1 = esc.find((a) => a.guest_id === "G001")!;
     const e2 = esc.find((a) => a.guest_id === "G002")!;
     await c.decide(e1.id, "hold");
@@ -1097,6 +1106,223 @@ add(flow({
     c.eq("Final: G001 is seated, G002 waits for the host", await c.finalLines(id), ["G001 | ATTENDING | 1", "G002 | NO_REPLY | 0"]);
   },
 }));
+
+
+// ---------------------------------------------------------------------------
+// Hardening scenarios (Q01-Q06): outbox order and threading, Gmail limits, repeated host decisions,
+// declined guests, one waitlist notice, VIP escalation timing. Mail never leaves the system: the
+// outbox is pointed at a fake transport that records what would have been sent.
+// ---------------------------------------------------------------------------
+interface Sent { to: string; subject: string; start: number; end: number; inReplyTo?: string; references?: string; keys: string[] }
+async function withFakeTransport<T>(c: Ctx, id: string, behave: (n: number) => Promise<void>, body: (sent: Sent[]) => Promise<T>): Promise<T> {
+  const sent: Sent[] = [];
+  let n = 0;
+  setTestTransport(async (o) => {
+    const k = ++n;
+    const rec: Sent = { to: String(o.to), subject: String(o.subject), start: Date.now(), end: 0, inReplyTo: o.inReplyTo as string | undefined, references: o.references as string | undefined, keys: Object.keys(o) };
+    await behave(k);
+    rec.end = Date.now();
+    sent.push(rec);
+    return { messageId: `<fake-${id}-${k}@test.invalid>` };
+  });
+  try {
+    return await body(sent);
+  } finally {
+    setTestTransport(null);
+  }
+}
+
+add(flow({
+  id: "Q01", category: "Robustness", name: "One email at a time per guest, in order, each threaded onto the one before",
+  description: "Two outbox flushes run at once with a slow mail server: a guest's emails never overlap and go in the order they were queued, and every follow-up carries In-Reply-To / References pointing at the earlier Message-ID.",
+  run: async (c) => {
+    const id = await c.start([["G001", "Asha Rao"], ["G002", "Bilal Khan"]]);
+    // Wait until the invitations are no longer in the outbox (the live timer may simulate them first), then queue three
+    // more emails for G001 already parked, so only this scenario's own flushes can send them.
+    await q(`DELETE FROM messages WHERE event_id=$1`, [id]);
+    const park = Date.now() + 10 * MIN;
+    for (const [i, kind] of ["invitation", "reply_received", "clarification"].entries()) {
+      await q(`INSERT INTO messages (event_id,guest_id,direction,kind,to_addr,subject,body,created_at,delivery,next_try) VALUES ($1,'G001','out',$2,$3,$4,'body',$5,'queued',$6)`,
+        [id, kind, guestEmail("G001"), `[${id}] mail ${i + 1} (${kind})`, Date.now() + i, park]);
+    }
+    await q(`INSERT INTO messages (event_id,guest_id,direction,kind,to_addr,subject,body,created_at,delivery,next_try) VALUES ($1,'G002','out','invitation',$2,$3,'body',$4,'queued',$5)`,
+      [id, guestEmail("G002"), `[${id}] mail for G002`, Date.now(), park]);
+    const mine = (await c.out(id, "G001")).map((m) => m.kind);
+    c.eq("G001 has three emails waiting", mine, ["invitation", "reply_received", "clarification"]);
+    await c.release(id);
+    const sent = await withFakeTransport(c, id, () => new Promise((r) => setTimeout(r, 600)), async (log) => {
+      await Promise.all([flushOutbox(20_000), new Promise((r) => setTimeout(r, 300)).then(() => flushOutbox(20_000))]);
+      return log;
+    });
+    const g1 = sent.filter((s) => s.to.toLowerCase() === guestEmail("G001").toLowerCase()).sort((a, b) => a.start - b.start);
+    c.eq("G001 received each queued email exactly once", g1.length, mine.length);
+    c.check("No two sends to G001 overlap in time", g1.every((s, i) => i === 0 || s.start >= g1[i - 1].end), JSON.stringify(g1.map((s) => [s.start, s.end])));
+    c.eq("They went out in the order they were queued", g1.map((s) => s.subject), (await c.out(id, "G001")).map((m) => m.subject));
+    const rows = await c.out(id, "G001");
+    c.eq("Every email to G001 is marked sent with its Message-ID stored", rows.map((m) => m.delivery === "sent" && !!m.message_id), rows.map(() => true));
+    c.check("The first email has no In-Reply-To", g1[0]?.inReplyTo === undefined);
+    c.check("Each follow-up replies to the Message-ID of the email before it",
+      g1.every((s, i) => i === 0 || s.inReplyTo === rows[i - 1].message_id), JSON.stringify(g1.map((s) => s.inReplyTo)) + " vs " + JSON.stringify(rows.map((m) => m.message_id)));
+    c.check("References lists every earlier Message-ID, oldest first",
+      g1.every((s, i) => i === 0 || s.references === rows.slice(0, i).map((m) => m.message_id).join(" ")), JSON.stringify(g1.map((s) => s.references)));
+    c.check("Every email has exactly one recipient: a single address in To, and no Cc or Bcc", sent.every((s) => !/[,;\s]/.test(s.to) && !s.keys.includes("cc") && !s.keys.includes("bcc")), JSON.stringify(sent.map((s) => [s.to, s.keys])));
+    c.check("Host emails and other guests are not threaded onto G001's conversation",
+      sent.filter((s) => s.to.toLowerCase() === guestEmail("G002").toLowerCase()).every((s) => s.inReplyTo === undefined));
+  },
+}));
+
+add(flow({
+  id: "Q02", category: "Robustness", name: "Gmail limits keep mail queued: stop the round, never fail, retry next tick",
+  description: "A 403 'Quota exceeded … per minute', a daily limit and a 503 all keep the email queued with a note and stop the send round; a bad address fails for good.",
+  run: async (c) => {
+    const id = await c.start([["G001", "Asha Rao"], ["G002", "Bilal Khan"], ["G003", "Chitra Iyer"]]);
+    let calls = 0;
+    const quota = { message: "Quota exceeded for quota metric 'Queries' and limit 'Queries per minute per user' of service 'gmail.googleapis.com'", responseCode: 403 };
+    await withFakeTransport(c, id, async () => { calls++; throw quota; }, async () => { await flushOutbox(10_000); });
+    c.eq("The round stopped after the first limit error (one send attempt, not one per email)", calls, 1);
+    const outs = (await c.msgs(id)).filter((m) => m.direction === "out");
+    c.eq("Nothing failed; every email is still queued", outs.map((m) => m.delivery), outs.map(() => "queued"));
+    const tried = outs.find((m) => m.attempts > 0)!;
+    c.check("The tried email carries a note and a retry time in the future", !!tried && /retrying later/.test(tried.delivery_note ?? "") && (tried.next_try ?? 0) > Date.now(), JSON.stringify(tried));
+    c.step("Fifty failed attempts later (a daily limit that lasts all day) it is still queued, never failed");
+    await q(`UPDATE messages SET attempts=50, next_try=NULL WHERE id=$1`, [tried.id]);
+    calls = 0;
+    await withFakeTransport(c, id, async () => { calls++; throw { message: "Daily user sending limit exceeded", responseCode: 550, response: "550 5.4.5 Daily user sending quota exceeded" }; }, async () => { await flushOutbox(10_000); });
+    c.eq("Again one attempt, then the round stops", calls, 1);
+    c.eq("No email was marked failed", (await c.msgs(id)).filter((m) => m.delivery === "failed").length, 0);
+    c.step("A 503 from the server is also temporary");
+    await q(`UPDATE messages SET next_try=NULL WHERE event_id=$1`, [id]);
+    await withFakeTransport(c, id, async () => { throw { message: "Service Unavailable", responseCode: 503 }; }, async () => { await flushOutbox(10_000); });
+    c.eq("Still nothing failed", (await c.msgs(id)).filter((m) => m.delivery === "failed").length, 0);
+    c.step("When the limit lifts, the same emails go out");
+    await q(`UPDATE messages SET next_try=NULL WHERE event_id=$1`, [id]);
+    await withFakeTransport(c, id, async () => {}, async () => { await flushOutbox(20_000); });
+    c.eq("Everything was delivered", (await c.msgs(id)).filter((m) => m.direction === "out").map((m) => m.delivery), outs.map(() => "sent"));
+    c.step("A recipient the server refuses for good fails and does not stop the others");
+    const m2 = await enqueueForTest(id, "G003");
+    await withFakeTransport(c, id, async () => { throw { message: "No such user", responseCode: 550, response: "550 5.1.1 The email account does not exist" }; }, async () => { await flushOutbox(10_000); });
+    c.eq("That email failed permanently", (await q<MessageRow>(`SELECT * FROM messages WHERE id=$1`, [m2])).map((m) => m.delivery), ["failed"]);
+  },
+}));
+
+async function enqueueForTest(id: string, gid: string): Promise<number> {
+  const { enqueue } = await import("./email");
+  return enqueue({ event_id: id, guest_id: gid, kind: "reply_received", to: guestEmail(gid), subject: `[${id}] extra`, body: "extra" });
+}
+
+add(flow({
+  id: "Q03", category: "Host decisions", name: "A repeated over-4 reply is one open decision, updated in place",
+  description: "The same party-of-7 reply three times creates ONE pending decision and ONE host email; a changed request updates it in place and emails the host once more.",
+  run: async (c) => {
+    const id = await c.start([["G001", "Asha Rao"], ["G002", "Bilal Khan"]], { cap: 30 });
+    for (let i = 0; i < 3; i++) await c.reply(id, "G001", "Yes, coming with 6 colleagues.");
+    const open = (await c.alerts(id, "over4")).filter((a) => a.status === "pending");
+    c.eq("One pending over-4 decision after three identical replies", open.length, 1);
+    c.eq("One host email about it", (await c.hostMail(id, "host_decision")).length, 1);
+    await c.reply(id, "G001", "Yes, coming with 8 colleagues.");
+    const open2 = (await c.alerts(id, "over4")).filter((a) => a.status === "pending");
+    c.eq("Still one open decision", open2.length, 1);
+    c.check("It was updated in place to the new party size", /9|8 plus-one/.test(open2[0]?.title + " " + open2[0]?.detail), open2[0]?.title);
+    c.eq("The host was emailed once more because the request changed", (await c.hostMail(id, "host_decision")).length, 2);
+    await c.reply(id, "G001", "Yes, coming with 8 colleagues.");
+    c.eq("Repeating the changed request adds nothing", (await c.hostMail(id, "host_decision")).length, 2);
+    c.eq("Another guest's decision is separate", (await c.alerts(id, "over4")).length, 1);
+  },
+}));
+
+add(flow({
+  id: "Q04", category: "Replies", name: "Yes then no, or stop: nothing more is sent, not even what was already queued",
+  description: "Mail still waiting in the outbox for a guest who then declines or asks to stop is cancelled; silent guests are unaffected.",
+  run: async (c) => {
+    const id = await c.start([["G001", "Asha Rao"], ["G002", "Bilal Khan"], ["G003", "Chitra Iyer"]], { gap: 10, win: 60 });
+    await flushOutbox(15_000);
+    await c.advance(id, 10);
+    await c.hold(id);
+    await c.reply(id, "G001", "Yes, just me.");
+    await c.hold(id);
+    await c.reply(id, "G001", "Sorry, my plans changed. I cannot come after all.");
+    await c.reply(id, "G002", "Please stop emailing me.");
+    await c.release(id);
+    await flushOutbox(15_000);
+    const status = async (g: string) => (await c.out(id, g)).map((m) => `${m.kind}:${m.delivery}`);
+    const s1 = await status("G001");
+    const s2 = await status("G002");
+    c.check("G001 (yes, then no): only the invitation was ever delivered", s1.filter((x) => /simulated|sent/.test(x)).length === 1 && s1[0].startsWith("invitation"), s1.join(" "));
+    c.check("G001's waiting reminder and acknowledgement were cancelled", s1.slice(1).every((x) => x.endsWith(":cancelled")), s1.join(" "));
+    c.check("G002 (stop): only the invitation was delivered, the reminder was cancelled", s2.filter((x) => /simulated|sent/.test(x)).length === 1 && s2.some((x) => x === "reminder_1:cancelled"), s2.join(" "));
+    c.check("G003 (silent) still got its reminder", (await status("G003")).includes("reminder_1:simulated"), (await status("G003")).join(" "));
+    await c.advance(id, 10);
+    c.eq("No second reminder to the guests who declined", (await c.out(id, "G001")).concat(await c.out(id, "G002")).filter((m) => m.kind === "reminder_2").length, 0);
+    await c.closeNow(id);
+    await flushOutbox(15_000);
+    c.eq("After close neither gets a seat or waitlist email", [...(await c.out(id, "G001")), ...(await c.out(id, "G002"))].filter((m) => m.kind === "seat_confirmed" || m.kind === "waitlist_notice").length, 0);
+  },
+}));
+
+add(flow({
+  id: "Q05", category: "Seating", name: "Full venue: one waitlist notice each, and a late accepted reply is waitlisted, never over capacity",
+  description: "A waitlisted guest who replies again after close and is accepted by the host on a full venue stays waitlisted, gets no second notice, and capacity is never exceeded.",
+  run: async (c) => {
+    const id = await c.start([["G001", "Asha Rao"], ["G002", "Bilal Khan"], ["G003", "Chitra Iyer", true]], { cap: 2 });
+    await c.reply(id, "G001", "Yes, with 1 friend.");
+    await c.reply(id, "G002", "Yes, just me.");
+    await c.reply(id, "G003", "Yes, just me.");
+    await c.closeNow(id);
+    c.eq("The VIP is seated first; the earlier non-VIP parties do not fit", await c.finalLines(id), ["G001 | WAITLISTED | 0", "G002 | ATTENDING | 1", "G003 | ATTENDING | 1"]);
+    c.eq("G001 got exactly one waitlist notice", (await c.out(id, "G001", "waitlist_notice")).length, 1);
+    await c.reply(id, "G001", "Yes please, we would still love to come, just me.");
+    const late = (await c.alerts(id, "late_reply")).find((a) => a.guest_id === "G001")!;
+    await c.decide(late.id, "accept");
+    const g = await c.guests(id);
+    c.eq("Venue is full, so G001 is still waitlisted", [g.G001.final_status, g.G001.final_seats], ["WAITLISTED", 0]);
+    c.eq("Still exactly one waitlist notice for G001", (await c.out(id, "G001", "waitlist_notice")).length, 1);
+    const seats = Object.values(g).filter((x) => x.final_status === "ATTENDING").reduce((s, x) => s + (x.final_seats ?? 0), 0);
+    c.check("Seats used never exceed capacity (2)", seats <= 2, String(seats));
+    c.eq("Still exactly one Final headcount", (await c.hostMail(id, "final_headcount")).length, 1);
+  },
+}));
+
+add(flow({
+  id: "Q06", category: "VIP", name: "Escalation goes with the close, as its own email, and only for a silent VIP",
+  description: "Every VIP replied: no escalation. A silent VIP: one separate [EV-xx] ESCALATION [Gxxx] email, created in the same minute the window closed.",
+  run: async (c) => {
+    const a = await c.start([["G001", "Asha Rao", true], ["G002", "Bilal Khan", true], ["G003", "Chitra Iyer"]]);
+    await c.reply(a, "G001", "Yes, just me.");
+    await c.reply(a, "G002", "Sorry, I cannot make it.");
+    await c.closeNow(a);
+    c.eq("Every VIP replied: no escalation email", (await c.hostMail(a, "vip_escalation")).length, 0);
+    c.eq("Every VIP replied: no escalation alert", (await c.alerts(a, "escalation")).length, 0);
+    const b = await c.start([["G001", "Asha Rao", true], ["G002", "Bilal Khan"]], { suffix: "b" });
+    await c.reply(b, "G002", "Yes, just me.");
+    await c.closeNow(b);
+    const ev = await c.event(b);
+    const esc = await c.hostMail(b, "vip_escalation");
+    const fin = await c.hostMail(b, "final_headcount");
+    c.eq("One escalation, subject [EV-xx] ESCALATION [G001]", esc.map((m) => m.subject), [`[${b}] ESCALATION [G001]`]);
+    c.check("It is a separate email from the Final headcount", esc.length === 1 && fin.length === 1 && esc[0].id !== fin[0].id && esc[0].subject !== fin[0].subject);
+    c.check("It was created within a minute of the close", Math.abs(esc[0].created_at - (ev.closed_at ?? 0)) < 60_000, `${esc[0].created_at} vs ${ev.closed_at}`);
+  },
+}));
+
+add({
+  id: "Q07", category: "Robustness", name: "Scheduler heartbeat is reported",
+  description: "/api/state shows when the timer last ran: never, ok when recent, stale when it stopped.",
+  run: async (c) => {
+    const { buildState } = await import("./state");
+    const before = await getSetting("scheduler_heartbeat");
+    try {
+      await setSetting("scheduler_heartbeat", JSON.stringify({ at: Date.now() - 5_000, source: "cron" }));
+      const ok = (await buildState()).scheduler;
+      c.check("A run five seconds ago is reported ok with its source", ok.status === "ok" && ok.source === "cron" && ok.age_seconds! < 60, JSON.stringify(ok));
+      await setSetting("scheduler_heartbeat", JSON.stringify({ at: Date.now() - 30 * 60_000, source: "dashboard" }));
+      const stale = (await buildState()).scheduler;
+      c.check("A run half an hour ago is reported stale", stale.status === "stale" && stale.age_seconds! >= 1700, JSON.stringify(stale));
+    } finally {
+      if (before === null) await q(`DELETE FROM settings WHERE key='scheduler_heartbeat'`);
+      else await setSetting("scheduler_heartbeat", before);
+    }
+  },
+});
 
 // ---------------------------------------------------------------------------
 // Runner

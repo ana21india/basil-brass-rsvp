@@ -52,7 +52,7 @@ export default function Page() {
     const a = setInterval(refresh, 3000);
     const b = setInterval(() => setTickN((n) => n + 1), 1000);
     // The page also drives the agent while it is open (an external pinger does it when it is not).
-    const poke = () => fetch("/api/tick", { method: "POST" }).catch(() => {});
+    const poke = () => fetch("/api/poke", { method: "POST" }).catch(() => {});
     poke();
     const c = setInterval(poke, 15000);
     return () => { clearInterval(a); clearInterval(b); clearInterval(c); };

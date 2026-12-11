@@ -19,7 +19,7 @@ const guest = (over: Partial<GuestDb> = {}): GuestDb => ({
 let id = 0;
 const msg = (kind: string, delivery = "sent", guest_id: string | null = "G001"): MessageRow => ({
   id: ++id, event_id: "EV-1", guest_id, direction: "out", kind, to_addr: "a@x.com", from_addr: null, subject: "s", body: "b",
-  created_at: T0, reading: null, delivery, delivery_note: null, next_try: null, attempts: 0,
+  created_at: T0, reading: null, delivery, delivery_note: null, next_try: null, attempts: 0, message_id: null, claimed_at: null,
 });
 
 describe("per-guest next step", () => {

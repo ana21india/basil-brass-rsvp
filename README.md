@@ -18,7 +18,7 @@ The system never emails the caterer. The dashboard shows a tally and a "ready to
 * **Keep the dashboard open while you test.** Reminders, reading Gmail replies and the window close are driven by a 15-second clock that runs in the open dashboard. A backup job (`.github/workflows/tick.yml`) also pings the site every 5 minutes, but GitHub can start it a few minutes late, so for a timed test keep a tab open.
 * **Mail is real.** Emails go through Gmail to the addresses in the uploaded file (and replies from those addresses are read). To test without emailing anyone else, use plus-addresses of one inbox (`you+g001@gmail.com`, `you+g002@gmail.com`, ...). Events named `TEST-...` (the built-in Test lab) never send real mail.
 * **Where to look:** *Mail threads* is the log of every email sent and received. *Host alerts*, and the red **Needs your attention** panel beside every tab, show what needs the host (VIP escalations, parties over 4, late and odd replies). *Headcount* shows the final lines, dietary counts and a seat map. The host's single `[EV-xx] Final headcount` email is in **Mail threads → Host inbox**.
-* **Exact subjects:** every email subject starts with the event ID (`[EV-01] ...`) except the VIP escalation, which is exactly `ESCALATION [G004]` as the case writes it.
+* **Exact subjects:** every email subject starts with the event ID (`[EV-01] ...`), including the VIP escalation: `[EV-01] ESCALATION [G004]`.
 * **Limits worth knowing:** the RSVP window may be at most 120 minutes; the Test lab (39 scenarios, 558 checks) and 211 unit tests plus 23 browser tests are described below.
 
 ## Tabs
@@ -53,6 +53,7 @@ Tables are created automatically on first request. No migration step.
 | `GEMINI_MODEL` | optional, default `gemini-3.8-flash` |
 | `RESEND_API_KEY` | optional fallback only (Resend dev mode can deliver only to `MOCK_RECIPIENT`) |
 | `MOCK_RECIPIENT` | your own address: used to build the sample and test addresses (host = this address, guests = `you+g001@...`) |
+| `CRON_SECRET` | a long random string. `/api/tick` only runs for a request with the header `Authorization: Bearer <CRON_SECRET>` (401 if wrong or missing, 503 if this variable is not set). Set the same value in the GitHub secret `CRON_SECRET` for the backup timer and in your cron service |
 | `GMAIL_USER`, `GMAIL_APP_PASSWORD` | the Gmail account that SENDS every email and READS guest replies (Google Account → Security → 2-Step Verification → App passwords) |
 
 
@@ -69,13 +70,15 @@ Vercel's free (Hobby) plan only allows cron jobs about once a day, which is too 
 
 * `/api/tick` does all the time-based work (reminders, VIP heads-up, window close, sending queued mail). It is idempotent: every step claims its work atomically, so calling it often or concurrently never double-sends.
 * The dashboard calls it every 15 seconds while open.
-* A free timer service (cron-job.org) calls `https://YOUR-APP/api/tick` every minute so everything runs with nobody at the dashboard. This is what makes the agent hands-off.
+* A free timer service (cron-job.org) calls `https://YOUR-APP/api/tick` every minute with the header `Authorization: Bearer <CRON_SECRET>` so everything runs with nobody at the dashboard. This is what makes the agent hands-off. The open dashboard cannot hold that secret, so it calls a throttled same-site route, `/api/poke` (once per 10 seconds at most), which does the same work.
+* `/api/state` reports `scheduler`: when the timer last ran, who ran it (`cron` or `dashboard`) and whether that is `ok`, `stale` (over 10 minutes) or `never`.
+* Outgoing mail: one email at a time per guest, in the order queued; follow-ups carry `In-Reply-To` / `References` so they stay in one Gmail conversation; a Gmail limit (daily or per-minute quota, 429, 5xx) keeps the email queued, stops the send round and retries on the next tick; only a refused address or a bad login fails for good. Replies are accepted only from the guest's address on the sheet.
 * Replies are also checked against the clock: a reply after the window closes triggers the close first.
 
 ## Rules as built
 
 * Window closes `rsvp_window_minutes` after the first email (upload time); it may be at most 120 minutes, because the final headcount is due within two hours of upload. Reminder 1 = one gap after the invitation, reminder 2 = one gap after reminder 1; a reminder that would land on or after close is not sent.
-* Clarification: one per guest, separate from reminders. Still unclear => counts as `NO_REPLY` (not attending). VIP still unclear => an email with the exact subject `ESCALATION [G004]` to the host (the case's one exact subject; the event ID is the first line of the body).
+* Clarification: one per guest, separate from reminders. Still unclear => counts as `NO_REPLY` (not attending). VIP still unclear => an email with the subject `[EV-01] ESCALATION [G004]` to the host.
 * Seating is decided in one pass at close: VIPs first (by reply time among themselves), then everyone by the time of the reply that made their answer clear. Exact tie: single before party, then alphabetical. A party that does not fit is waitlisted whole; later parties that do fit are still seated.
 * Plus-ones: stated numbers up to 4 are taken as is. Vague: family = 1+3, friends = 1+2, spouse = 1+1. More than 4 is **not** auto-seated; the host gets an alert (Accept / Decline / Hold). Unaccepted at close, such a party shows as `WAITLISTED`.
 * VIPs: same two-reminder cap with warmer wording; host heads-up if a VIP has not replied one gap after reminder 1; host alerted at once if VIP yeses pass capacity (or at close).
@@ -125,7 +128,7 @@ The **Test lab** tab runs 37 end-to-end scenarios (12 file-validation, 22 flow a
 
 * Test events are named `TEST-...`. Their emails are stored and visible in Mail threads (marked `simulated`) but not sent, so a full run does not use up Resend's 100 emails a day. A checkbox switches real delivery on.
 * Scenario groups: file validation (V), integrations (E: replies from Gmail), reminders (R), reply reading (P), seating (S), VIP handling (H), host decisions (D) and robustness (X, such as concurrent ticks and two events at once).
-* Every flow scenario also checks global rules: the caterer is never emailed, subjects start with the event ID (except the exact `ESCALATION [Gxxx]`), at most 2 reminders and 1 clarification per guest, one Final headcount, seats never exceed capacity, declined guests are never emailed again, and the exact final line format.
+* Every flow scenario also checks global rules: the caterer is never emailed, subjects start with the event ID (the escalation is `[EV-xx] ESCALATION [Gxxx]`), at most 2 reminders and 1 clarification per guest, one Final headcount, seats never exceed capacity, declined guests are never emailed again, and the exact final line format.
 * From the command line: `npx tsx --env-file=.env.local scripts/run-tests.ts` (optionally with scenario id prefixes such as `V` or `H01`).
 
 ### Browser tests (Playwright)

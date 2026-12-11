@@ -1,3 +1,4 @@
+import { senderAllowed } from "./core/sender";
 import { ImapFlow } from "imapflow";
 import { simpleParser } from "mailparser";
 import { q } from "./db";
@@ -111,8 +112,9 @@ async function resolveByAddress(m: InboundMessage, ownAddress: string): Promise<
   let rows = await q<GuestRef>(`SELECT event_id, guest_id, email FROM guests WHERE lower(email)=$1 AND event_id = ANY($2) ORDER BY ord`, [from, ids]);
   if (rows.length) return rows[0];
   if (from === ownAddress.trim().toLowerCase()) {
+    // Mail from the app's own mailbox is only ever accepted for TEST events (see senderAllowed).
     for (const a of m.to) {
-      rows = await q<GuestRef>(`SELECT event_id, guest_id, email FROM guests WHERE lower(email)=$1 AND event_id = ANY($2) ORDER BY ord`, [a.trim().toLowerCase(), ids]);
+      rows = await q<GuestRef>(`SELECT event_id, guest_id, email FROM guests WHERE lower(email)=$1 AND event_id = ANY($2) AND event_id LIKE 'TEST-%' ORDER BY ord`, [a.trim().toLowerCase(), ids]);
       if (rows.length) return rows[0];
     }
   }
@@ -145,8 +147,7 @@ export async function handleInboundMessage(m: InboundMessage, ownAddress: string
 
   // The reply must come from the guest's own address on file (or from you, for testing).
   // Anyone else mailing the hidden address is ignored.
-  const from = m.from.trim().toLowerCase();
-  if (from !== g.email.trim().toLowerCase() && from !== ownAddress.trim().toLowerCase()) return done("ignored_sender", m.from);
+  if (!senderAllowed({ from: m.from, guestEmail: g.email, ownAddress, eventId: g.event_id })) return done("ignored_sender", m.from);
 
   const text = extractReplyText(m.text);
   if (!text) return done("empty");

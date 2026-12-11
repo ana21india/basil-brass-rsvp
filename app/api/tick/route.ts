@@ -1,44 +1,20 @@
-import { NextResponse, after } from "next/server";
-import { tick } from "@/lib/agent";
-import { pollInbox, inboxConfigured } from "@/lib/inbox";
-import { flushOutbox } from "@/lib/email";
-import { getSetting, setSetting } from "@/lib/db";
+import { NextResponse } from "next/server";
+import { cronAuthStatus } from "@/lib/cronAuth";
+import { runTick } from "@/lib/tickRun";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 120;
 
-// Safe to call as often as you like: every step is idempotent.
-// Called every minute by a timer service (if you add one) and every 15 seconds by an open dashboard.
-//
-// Order matters:
-//  1. read guest replies from Gmail FIRST, so a guest who already answered is not sent a reminder
-//     and an answer that reached the mailbox before the deadline still counts as on time;
-//  2. then send reminders and close any window that is due;
-//  3. sending mail continues in the background so the caller is never kept waiting for it.
-async function run() {
-  try {
-    let inbox: unknown = { skipped: "checked recently" };
-    if (inboxConfigured()) {
-      // At most one Gmail check every ~10 seconds, however many callers there are.
-      const last = Number((await getSetting("inbox_last_poll")) ?? 0);
-      if (Date.now() - last > 10_000) {
-        await setSetting("inbox_last_poll", String(Date.now()));
-        inbox = await pollInbox(30_000).catch((e) => ({ configured: true, checked: 0, processed: 0, skipped: 0, pending: 0, error: String(e) }));
-      }
-    }
-    const base = await tick({ flush: false });
-    after(async () => {
-      try {
-        await flushOutbox(40_000);
-      } catch (e) {
-        console.error("sending queued mail failed", e);
-      }
-    });
-    return NextResponse.json({ ok: true, ...base, inbox, background: "sending mail" });
-  } catch (e) {
-    return NextResponse.json({ ok: false, error: e instanceof Error ? e.message : "unknown" }, { status: 500 });
-  }
+// The timer service calls this every minute with the header  Authorization: Bearer <CRON_SECRET>.
+//  503: CRON_SECRET is not set on the server, so the endpoint stays closed
+//  401: the header is missing or wrong
+// The open dashboard does not use this route; it calls the throttled same-origin /api/poke instead.
+async function run(req: Request) {
+  const status = cronAuthStatus(req.headers.get("authorization"), process.env.CRON_SECRET);
+  if (status === 503) return NextResponse.json({ ok: false, error: "CRON_SECRET is not configured on the server" }, { status: 503 });
+  if (status === 401) return NextResponse.json({ ok: false, error: "Unauthorized" }, { status: 401, headers: { "WWW-Authenticate": "Bearer" } });
+  return runTick("cron");
 }
 export const GET = run;
 export const POST = run;

@@ -1,8 +1,10 @@
 import { SCENARIOS, runScenario } from "../lib/testlab";
 
 const only = process.argv.slice(2);
-const list = SCENARIOS.filter((s) => only.length === 0 || only.some((o) => s.id.startsWith(o)));
-const conc = 4;
+const skip = (process.env.EXCLUDE ?? "").split(",").filter(Boolean);
+const list = SCENARIOS.filter((s) => (only.length === 0 || only.some((o) => s.id.startsWith(o))) && !skip.includes(s.id));
+// The mail-order scenarios (Q01, Q02) point the whole process at a fake mail server, so run them on their own: CONC=1.
+const conc = Number(process.env.CONC ?? 4);
 
 async function main() {
   const results: Awaited<ReturnType<typeof runScenario>>[] = [];

@@ -1,6 +1,5 @@
-// Email wording. Every subject starts with the event ID, except the exact
-// wording the case dictates: the VIP escalation subject is exactly "ESCALATION [G004]" (no event prefix);
-// the event ID is the first line of that email's body.
+// Email wording. Every subject starts with the event ID in square brackets, e.g.
+// "[EV-01] ESCALATION [G003]" for the VIP escalation (rubric R10).
 
 export interface Ev {
   event_id: string;
@@ -165,7 +164,7 @@ export function finalHeadcountHostIntro(): string {
 
 export function vipEscalation(ev: Ev, g: Gu, reason: "no_reply" | "unclear", detail: string) {
   return {
-    subject: `ESCALATION [${g.guest_id}]`, // exactly as the case writes it; the event ID is the first line of the body
+    subject: `[${ev.event_id}] ESCALATION [${g.guest_id}]`,
     body: `Event: ${ev.event_id} (${ev.event_name})
 VIP guest: ${g.name} (${g.guest_id})
 

@@ -24,9 +24,8 @@ test.describe("VIP escalation and the attention panel", () => {
     await openTab(page, "Mail threads");
     await selectEvent(page, id);
     await page.locator(".glist button", { hasText: "Host inbox" }).click();
-    const esc = page.locator(".msg.out", { hasText: `ESCALATION [G001]` });
+    const esc = page.locator(".msg.out", { hasText: `[${id}] ESCALATION [G001]` });
     await expect(esc).toHaveCount(1);
-    await expect(esc).not.toContainText(`[${id}] ESCALATION`); // the case's subject is exactly "ESCALATION [G001]"
     await expect(esc).toContainText(id); // the event is named in the body
     await expect(page.locator(".msg.out", { hasText: "Final headcount" })).toHaveCount(1);
 
